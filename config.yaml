@@ -1,0 +1,72 @@
+# Sentinel configuration. Secrets come from environment variables, never from here.
+seed: 42
+
+data:
+  source: provided            # provided | scenario
+  provided_db: system_telemetry.db
+  scenario_db: artifacts/scenarios.db
+  runtime_db: artifacts/runtime.db
+
+llm:
+  provider: gemini
+  temperature: 0
+  cache_path: artifacts/llm_cache.jsonl
+  call_log_path: artifacts/llm_calls.jsonl
+  max_backoff_retries: 3
+  models:                     # model per role
+    monitor: gemini-3.5-flash-lite
+    diagnose: gemini-3.5-flash-lite
+    remediate: gemini-3.5-flash-lite
+    nl2sql: gemini-3.5-flash-lite
+    router: gemini-3.5-flash-lite
+    answer: gemini-3.5-flash-lite
+  # PROVISIONAL (2026-12-01): unofficial third-party reports, not confirmed by Google's docs.
+  # Replace with the values shown at https://aistudio.google.com/rate-limit before any live call.
+  limits:
+    gemini-3.5-flash-lite: {rpm: 15, tpm: 250000, rpd: 500, daily_cap: 400}
+    gemini-3.8-flash: {rpm: 5, tpm: 250000, rpd: 20, daily_cap: 15}
+
+loop:
+  max_retries: 2              # 3 attempts in total
+  max_llm_calls_per_incident: 8
+chat:
+  max_llm_calls_per_message: 3
+
+sql:
+  max_rows: 200
+  timeout_seconds: 2
+
+monitor:
+  cpu_critical_percent: 85
+  memory_critical_percent: 90
+  window_minutes: 15
+  error_zscore: 3.0
+  min_errors_in_window: 5
+
+policy:
+  database_hostname_pattern: "^db-"
+  block_high_risk_when_any_database_critical: true
+  approval_required_for: [medium, high]
+  approval_ttl_seconds: 900
+  commands:
+    check_service_status: low
+    clear_cache: low
+    rotate_logs: low
+    restart_service: medium
+    flush_connection_pool: medium
+    scale_out: medium
+    kill_process: high
+    drop_table: high
+    system_reboot: high
+
+retrieval:
+  embedding_model: BAAI/bge-small-en-v1.5
+  top_k: 3
+  hybrid_alpha: 0.5           # weight of the dense score; tuned on dev only
+
+api:
+  rate_limit_per_minute: 30
+
+observability:
+  langsmith: false
+  log_path: artifacts/sentinel.log.jsonl

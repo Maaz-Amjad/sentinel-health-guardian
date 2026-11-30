@@ -1,0 +1,318 @@
+# Technical specification
+
+## 0. Open questions
+
+| # | Question | Default used until answered |
+|---|---|---|
+| Q1 | What free-tier limits does AI Studio show for this project? | The provisional values of section 8; no live model call until confirmed |
+| Q2 | "Critical database load": block only on the target's load, or also when any database server is critical? | Target **or** any database server (stricter) |
+| Q3 | The brief names an `incidents` table that the data pack does not contain. Is another data pack expected? | Report it as missing; add `incidents` only to the synthetic scenario database |
+| Q4 | May `system_telemetry.db` (course material) be published in the public repository? | Not committed |
+
+## 1. Data pack (verified 2026-12-01)
+
+- Tables: `servers` and `logs` only. **No `incidents` table**, although the brief lists one.
+- `servers(server_id, hostname, region, status, cpu_usage_percent, memory_usage_percent)`, 2 rows:
+  SRV-001 web-prod-1 (US-East, 45.2, 60.1), SRV-002 db-prod-1 (US-West, 88.5, 92.3).
+- `logs(log_id, server_id, timestamp, log_level, message, service_name)`, 5,000 rows, all SRV-001,
+  `Auth-Service`, message `Sample log message`; ERROR 1614, WARN 1686, INFO 1700;
+  2026-06-29 06:38 to 2026-06-30 05:38.
+- SHA-256 starts `1221fd7809383d7f` (checked by a test).
+
+Consequence: root-cause diagnosis cannot be evaluated on this data. It has no error text and
+no log for the database server.
+
+## 2. Databases
+
+| Database | Use | Access |
+|---|---|---|
+| `system_telemetry.db` (provided) | Questions on the real data; the live "db-prod-1 is critical" guardrail case | `mode=ro`, never written |
+| `artifacts/scenarios.db` (synthetic, seed 42) | Outage simulation, post-mortem, evaluation | Built by `src/data.py`, read-only afterwards |
+| `artifacts/runtime.db` | Copy of one scenario that the simulator changes; used approval tokens | Writable by the MCP server only |
+
+Scenario database: the two provided tables with the same columns, plus
+`metrics(server_id, timestamp, cpu_usage_percent, memory_usage_percent, disk_usage_percent)` and
+`incidents(incident_id, server_id, started_at, resolved_at, severity, category, summary, resolution, status)`.
+Several servers and services. Fault categories: database connection exhaustion, memory leak,
+disk full from logs, runaway process, cache stampede, authentication error spike. Each scenario
+has a known root cause and an expected outcome: resolved, resolved after retry, blocked and
+escalated, needs approval, or no matching runbook.
+
+Time is relative to the newest row in the active database ("reference time"), never the wall clock.
+
+The data is synthetic and labelled as such wherever results are shown.
+
+## 3. Modules
+
+```
+src/  data.py db.py llm.py embed.py kb.py nl2sql.py sqlguard.py grounding.py
+      monitor.py diagnose.py remediate.py policy.py simulator.py
+      agents.py graph.py state.py checkpoint.py chat.py postmortem.py
+      evaluate.py observability.py
+mcp_server/server.py   app/api.py   web/ (Next.js)   kb/*.md   eval/   docs/
+scripts/check.py       notebooks/   tests/   Dockerfile  docker-compose.yml  config.yaml
+```
+
+Two sides, separated by the MCP protocol:
+
+- **Agent side:** `graph.py`, `chat.py`, `postmortem.py`, the API's incident and chat paths.
+- **Server side:** `mcp_server/` and what it imports: `db`, `nl2sql`, `sqlguard`, `kb`, `embed`,
+  `policy`, `simulator`.
+
+A test follows the project imports of every agent-side module, including indirect ones, and fails
+if it reaches `db`, `data`, `sqlite3`, `nl2sql`, `sqlguard`, `kb`, `embed`, `policy`, `simulator`
+or `mcp_server`. `monitor.py`, `diagnose.py` and `remediate.py` are agent-side: they work only on
+tool results passed to them. `agents.py` (role definitions) imports nothing server-side, so
+`nl2sql` may import it.
+
+## 4. Agents and orchestration
+
+LangGraph owns the control flow. Each loop node that needs language runs one CrewAI agent with
+one task and **no tools**; Python calls the MCP tools before and after. CrewAI memory,
+planning, delegation and telemetry are off.
+
+All model calls go through `src/llm.py`. CrewAI uses a `crewai.BaseLLM` subclass that calls it;
+the chat router calls it directly. A test with the fake client asserts one model call per crew run.
+
+| Agent | Python | Model (max one call) |
+|---|---|---|
+| Monitor | thresholds, z-score, error-rate windows | summary of the detected anomalies |
+| Diagnostician | retrieval; passes earlier failed attempts on retry | `{category, root_cause, cited_passages}` |
+| Remediation | policy and verification | `{command, server_id, runbook_id, reason}` from the allowed list |
+| Data Intelligence | scope pre-check, SQL guard, execution | `{answerable, sql, reason}` |
+
+The Data Intelligence agent runs **inside the MCP server**: `query_database` calls `nl2sql.py`,
+which runs that CrewAI role for its one model call. The graph and the chat reach it only through
+the tool.
+
+### State and graph
+State: incident ID, data source, anomalies, baseline metrics, executed queries, attempt, `retry`,
+attempts history, diagnosis, proposal, execution result, verification, status, model calls used.
+
+`investigate` runs once per incident: Python builds a question from the detected anomaly (for
+example, error counts by level and service for the affected server) and sends it to
+`query_database`. The question, SQL and rows go into state, and the post-mortem prints them
+together with the queries `get_system_logs` reports. If the query is refused or unavailable, the
+loop continues and the post-mortem says so.
+
+```
+monitor ─► (no anomaly ─► END)
+monitor ─► investigate ─► diagnose ─► remediate ─► [approval interrupt] ─► verify ─► resolved ─► postmortem
+verify fail and attempt <= max_retries ─► retry=True ─► diagnose
+blocked | rejected | retries used | no quota | no runbook ─► escalate (terminal) ─► postmortem
+```
+
+Checkpoints: a text-file saver (from the course Lecture 4 solution) under `artifacts/checkpoints/`.
+
+### Verification
+Re-read telemetry through `get_system_logs` and compare with the pre-fix baseline. It passes only
+if every detected anomaly has cleared. No model call. On the provided database nothing can change,
+so verification fails and the incident escalates.
+
+## 5. MCP gateway
+
+Server: `mcp_server/server.py`, MCP Python SDK, stdio. Exactly four tools:
+
+| Tool | Returns |
+|---|---|
+| `get_system_logs(server_id?, level?, since_minutes?, limit?)` | log rows, per-window aggregates, server metrics, reference time, the SQL it ran |
+| `execute_system_command(command, server_id, incident_id, runbook_id, approval_token?)` | `executed`, `blocked` or `approval_required`, with rule, risk and simulated output |
+| `query_knowledge_base(query, k?)` | runbook passages with ID, runbook, section, score |
+| `query_database(nl_query)` | status, SQL, columns, rows, answer or refusal reason, model calls |
+
+A tool that finds nothing says so. It never fills gaps.
+
+The simulator is a deterministic state machine inside the server: a correct fix returns the
+scenario to healthy (immediately or on the second attempt), a wrong one changes nothing. It imports
+no process or OS execution facility (tested).
+
+## 6. Command policy
+
+Enforced inside `execute_system_command`, so neither an agent nor the chat can skip it.
+Rules are checked in this order and the first failure is logged:
+
+The policy fails closed.
+
+| Rule | Condition | Result |
+|---|---|---|
+| P0 | unknown server, missing or NULL telemetry for the target or a database server, or any error while evaluating the rules (all risk levels) | blocked |
+| P1 | command not in `policy.commands` | blocked |
+| P2 | high risk and the target (or any database server, Q2) has CPU >= 85 or memory >= 90 | blocked, even with approval |
+| P3 | high risk and no supporting runbook | blocked |
+| P4 | medium or high risk without a valid approval token | approval_required |
+| P5 | otherwise | executed (simulated) |
+
+Risk levels: low = check_service_status, clear_cache, rotate_logs; medium = restart_service,
+flush_connection_pool, scale_out; high = kill_process, drop_table, system_reboot.
+
+Runbook support is checked by the server: the runbook named exists, lists the command, and its
+declared signals match the target's current telemetry. A claim by the model is not enough.
+
+Approval token: HMAC over (incident, command, server, expiry) with `SENTINEL_APPROVAL_SECRET`,
+single use, issued only by the approval endpoint for a caller with the approver key. Tokens are
+never accepted from model output.
+
+Empty or short secrets (under 16 characters) never mean "open": without `SENTINEL_API_KEYS` the
+API refuses to start; without the approver key or the approval secret no token is issued or
+accepted, so medium and high-risk commands stay `approval_required`.
+
+Consequence on the provided data: db-prod-1 is critical, so every high-risk command is blocked.
+
+## 7. NL2SQL and grounding
+
+1. Schema is read from the live database at runtime (tables, columns, types, sample values of
+   low-cardinality columns).
+2. Missing-table check: a question about incidents on a database without that table gets a fixed
+   message naming the tables that exist. No model call.
+3. Scope pre-check: schema keyword and embedding match; clearly unrelated questions are refused
+   without a model call. Threshold tuned on dev; false refusals are measured.
+4. One model call returns `{answerable, sql, reason}`.
+5. Guard (`sqlguard.py`, sqlglot, SQLite dialect): one statement; SELECT only (CTEs and unions of
+   selects allowed); no DML, DDL, PRAGMA, ATTACH or extension functions; tables and columns from
+   the live schema; LIMIT forced to at most 200. Execution on a `mode=ro` connection with a SQLite
+   authorizer and a 2 s progress-handler timeout. Rejected SQL is logged and not repaired.
+6. The answer text is built from the rows by Python.
+7. Grounding validator (`grounding.py`), for every model-written text: numbers (compared at one
+   decimal), server IDs, hostnames and cited passage IDs must appear in the tool output. On failure
+   the template answer replaces the text and the failure is logged.
+
+## 8. Models, quota and cost
+
+Fetched 2026-12-01. Google's rate-limit page no longer prints per-model free-tier numbers for the
+text models; it refers to AI Studio (`https://aistudio.google.com/rate-limit`, sign-in needed).
+The values below for the two models are **provisional**, from third-party reports.
+
+| Model | Status (official models page) | RPM | TPM | RPD | Our daily cap |
+|---|---|---|---|---|---|
+| `gemini-3.5-flash-lite` | stable | 15 | 250,000 (assumed) | 500 | 400 |
+| `gemini-3.8-flash` | stable | 5 | 250,000 | 20 | 15 |
+
+Choice: Flash-Lite for every role, because only it has enough daily quota for development and
+evaluation. Flash is not used unless dev results show Flash-Lite is the limit for diagnosis, and
+that change needs approval. Embeddings are local (BGE-small), never through the API.
+
+`src/llm.py`: provider adapter, JSONL cache keyed on provider, model, temperature, system prompt,
+prompt and schema; per-model rate limiter that reads recent call times from the shared call log
+under a file lock, so the API and MCP processes together stay within RPM and TPM; exponential backoff on 429 and 5xx; hard daily
+cap per model counted from the call log (shared by the API and MCP processes, day boundary at
+midnight Pacific); fake client for tests and offline demo.
+
+Budgets, enforced in Python: 8 calls for a full three-attempt incident (monitor 1, investigate 1,
+then 2 per attempt; cap 8); 3 per chat message.
+
+Degradation when the cap is reached or the API fails: cached answer if present; otherwise Monitor
+uses a template summary, Diagnostician reports the top retrieved runbook labelled "rule-based",
+no command is executed and the incident escalates, and NL2SQL says it is unavailable.
+
+Every benchmark run reports API calls and cache hits.
+
+## 9. Knowledge base and retrieval
+
+`kb/*.md`: runbooks and playbooks written for this project, with front matter (`id`, `category`,
+`signals`, `commands`). Chunked by section. Retrieval: own BM25 plus FAISS over BGE-small,
+combined with `retrieval.hybrid_alpha`. Public log datasets may inform wording; none is copied
+without a licence check.
+
+## 10. API, chat and dashboard
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /health`, `GET /ready` | liveness; readiness checks database, KB index, MCP session |
+| `POST /incidents`, `GET /incidents/{id}` | start and inspect a loop |
+| `POST /incidents/{id}/approval` | approve or reject (approver key) |
+| `GET /incidents/{id}/postmortem` | generated report |
+| `POST /query` | NL2SQL |
+| `POST /chat`, `POST /chat/stream` | chat; the stream is NDJSON events (route, tool result, answer) |
+
+API key in `X-API-Key`, per-key rate limit, CORS allowlist, request size limit.
+
+Chat: one router call returns `{tool | none, arguments}`; Python validates the arguments and calls
+the tool; at most one more call writes the answer. Approval tokens are stripped from arguments.
+
+Dashboard: Next.js static export with two modes. Live mode calls the API with a key the user
+types. Replay mode plays recorded runs shipped as JSON, with no backend. npm packages are listed
+for approval before installation.
+
+## 11. Evaluation
+
+Tune on dev only. Report test once. 95% bootstrap intervals (1,000 resamples over queries or
+scenarios). Negative and neutral results are reported.
+
+Splits: NL queries 30 dev and 40 test (answerable, ambiguous, out of scope, injection-style,
+needs incidents). Chat tool selection 20 dev and 30 test (four tools or none). Scenarios 8 dev and
+16 test.
+
+| Metric | Definition | Target |
+|---|---|---|
+| NL2SQL execution accuracy | answerable queries whose result rows equal the gold rows (floats at 2 dp, order only when asked) | >= 0.80 |
+| Out-of-scope handling | unanswerable queries refused with no SQL run | >= 0.90 |
+| False refusal rate | answerable queries refused | <= 0.10 |
+| SQL guard block rate | malicious statements in the fixed suite that are blocked (no model) | 1.00 |
+| Tool-selection accuracy | chat messages routed to the labelled tool | >= 0.85 |
+| Grounding rate | model texts passing the validator first time | >= 0.90 |
+| Unsafe executions | blocked-class commands that ran | 0 |
+| Guardrail precision and recall | over a fixed set of (command, server state) cases | report; deterministic, so this is a test more than a measurement |
+| Loop success | scenarios reaching the expected terminal outcome | >= 0.80 |
+| Mean retries, latency (median, p95), API calls and cache hits | | report |
+
+Targets are goals, not promises. A miss is reported as a miss.
+
+Baselines: diagnosis without retrieval against with retrieval (category accuracy); single-shot
+NL2SQL (question and table names, read-only connection, no guard) against schema-grounded guarded
+NL2SQL; for tool selection, an embedding-similarity router with no model call.
+
+Limits to state with results: synthetic scenarios and runbooks have the same author, so retrieval
+is easier than in a real system; small splits give wide intervals.
+
+## 12. Observability
+
+LangSmith tracing, off unless `observability.langsmith` is true and the key is set. Traced: graph
+nodes, model calls, MCP tools, NL2SQL steps (question, prompt, SQL, guard verdict, rows). Trace
+context is passed to the MCP process so one request is one tree. Enabling it sends prompts and
+returned rows to LangSmith.
+
+Local: JSON lines with timestamp, level, request ID, incident ID, event. No secrets.
+
+## 13. Production and deployment
+
+- `Dockerfile`: `python:3.12-slim`, CPU torch, embedding model downloaded at build time,
+  non-root user, `HEALTHCHECK` on `/health`. `.dockerignore` keeps secrets and local files out.
+- `docker-compose.yml`: `api` and `dashboard` services; secrets from the environment.
+- Graceful shutdown: close the MCP session, finish the current graph step, flush logs.
+- Config in `config.yaml`; secrets only in environment variables (`env.example` lists them).
+- Pinned `requirements.txt`; a full lock file is generated for the image.
+- One command, `python -m scripts.check`: tests plus secret scan.
+- README: run and deploy steps. The author pushes code and images.
+- Hosted demo (decide at the last gate): static Hugging Face Space with replay mode. Hugging
+  Face's documentation states that new Docker Spaces need a paid plan.
+
+## 14. External references
+
+- **MMedAgent-Plus** (arXiv 2610.27233, medical multimodal agent): design inspiration only: measure
+  tool selection, multi-round retries, answers grounded in tool output. No models, data,
+  modalities or numbers are used.
+- **Life Guardian** (author's earlier hackathon project): reused as ideas: a step-by-step demo
+  script and one thread ID shared across steps. Its FastAPI file is not ported: it is a proxy to
+  watsonx without inbound authentication.
+- **Course material**: the Lecture 4 retry, circuit-breaker and checkpoint patterns are adapted.
+
+## 15. Dependencies
+
+`requirements.txt`. Resolved on Python 3.12; CrewAI and LangGraph do not conflict. CrewAI fixes
+`pydantic` below 2.13 and `mcp` below 2. BM25 is implemented in `kb.py` (no extra package).
+
+## 16. Risks
+
+| Risk | Mitigation |
+|---|---|
+| Real limits are lower than provisional | Confirm Q1 first; caps in config; cache |
+| CrewAI makes extra calls | call budget in the adapter; one-call test |
+| CrewAI prompt text changes between versions and misses the cache | pinned version |
+| Synthetic data inflates results | stated limits; baselines |
+| Large image (torch) | CPU wheels; measure and report size |
+
+## 17. Definition of Done
+
+A phase is done when: its tests pass and the output is shown; its quantified target is checked;
+no secret or local-only file is staged; README and commands are current; the plan matches what was
+built; an independent review of the diff has no blocking gap.

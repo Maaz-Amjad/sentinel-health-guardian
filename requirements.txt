@@ -1,0 +1,31 @@
+# Pinned direct dependencies (Python 3.12). Resolved together on 2026-12-01.
+# Install: uv pip install --python .venv/Scripts/python.exe -r requirements.txt
+
+# agents and orchestration
+crewai==1.15.47
+langgraph==1.2.24
+langchain-core==1.8.5
+langsmith==0.16.3
+
+# LLM and gateway
+google-genai==3.6.1
+mcp==1.30.0
+
+# API
+fastapi==0.165.0
+uvicorn==0.55.0
+httpx==0.28.1
+pydantic==2.12.5
+python-dotenv==1.2.4
+pyyaml==6.0.4
+
+# data, retrieval, SQL safety
+pandas==3.1.2
+numpy==2.5.5
+faiss-cpu==1.16.0
+sentence-transformers==6.3.0
+sqlglot==30.35.0
+
+# tests and plots
+pytest==9.2.0
+matplotlib==3.11.2
