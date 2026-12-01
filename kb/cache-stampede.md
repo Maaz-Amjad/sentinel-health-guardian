@@ -11,7 +11,7 @@ signals:
 ## Symptoms
 Many requests ask for the same expired entry at once and all try to rebuild it. Logs mention a flood
 of cache misses, lock waits that time out while refilling an entry, cache efficiency that dropped sharply, or a
-backend overwhelmed while hot keys are rebuilt. CPU on the cache host is high.
+the data store behind the cache overloaded by rebuilds of popular entries. CPU on the cache host is high.
 
 ## Likely causes
 A large set of keys was given the same lifetime and expired together. A cache restart emptied the

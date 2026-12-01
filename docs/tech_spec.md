@@ -245,9 +245,11 @@ for 7 of 7 dev scenarios that have one. Retrieval does **not** detect a missing 
 certificate-expiry scenario scored 0.79 against 0.82 to 0.91 for real matches), so `min_score` is
 only a floor; the Diagnostician's "unknown" answer and the command policy handle that case. The
 runbooks and the scenarios have the same author and share vocabulary, so this is an easy test.
-Phrases copied from the test scenarios were found in the runbooks during review and rephrased
-(a test checks this); fault vocabulary such as "disk", "memory" or "cache" is shared by nature, so
-the Phase 9 retrieval score will still be optimistic and is reported as such.
+Phrases copied from the test scenarios were found in the runbooks during review and rephrased;
+a test now fails if any three-word sequence of the test wording appears in a runbook. Shorter
+overlaps remain (about 20 two-word sequences for test wording, 12 for dev) and fault vocabulary such
+as "disk", "memory" or "cache" is shared by nature, so the Phase 9 retrieval score will still be
+optimistic and is reported as such.
 
 Diagnostician checks (Python, after its one model call): the category comes from the retrieved
 passages or is `unknown`; every cited passage was retrieved; the category matches a cited

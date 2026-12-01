@@ -14,7 +14,7 @@ a write failed with an out-of-space code, or that the log writer cannot continue
 host is above ninety percent. Services that write to disk begin to fail or hang.
 
 ## Likely causes
-Log files were never rotated or compressed and grew until they filled the volume. A burst of debug
+Log files were never rotated or compressed and grew until no free space remained. A burst of debug
 logging after a configuration change can fill a disk within hours.
 
 ## Diagnosis

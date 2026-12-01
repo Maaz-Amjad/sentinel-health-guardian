@@ -14,7 +14,7 @@ that has been busy for a long time, requests queueing because workers are starve
 ignores signals. CPU use of the host is high and request latency rises.
 
 ## Likely causes
-A request triggered an endless loop or a pathological query. A worker is stuck in a busy wait.
+A request triggered an endless loop or a pathological query. A worker spins without making progress.
 Runaway regular-expression matching on unexpected input.
 
 ## Diagnosis

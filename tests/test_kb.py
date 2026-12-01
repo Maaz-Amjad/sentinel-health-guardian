@@ -218,6 +218,14 @@ def test_test_split_phrases_are_not_in_the_runbooks() -> None:
     leaked = [m for by_split in FAULT_MESSAGES.values() for m in by_split["test"]
               for phrase in re.findall(r"[a-z][a-z ]{9,}[a-z]", m.lower()) if phrase in text]
     assert leaked == []
+
+    def grams(words: list[str], size: int = 3) -> set[str]:
+        return {" ".join(words[i:i + size]) for i in range(len(words) - size + 1)}
+
+    shared = grams(re.findall(r"[a-z0-9]+", text)) & {
+        g for by_split in FAULT_MESSAGES.values() for m in by_split["test"]
+        for g in grams(re.findall(r"[a-z0-9]+", m.lower()))}
+    assert shared == set(), f"three-word sequences shared with test wording: {sorted(shared)}"
     for phrase in ("too many clients", "enospc", "unrotated", "hit ratio collapsed",
                    "valid sessions are rejected"):
         assert phrase not in text
