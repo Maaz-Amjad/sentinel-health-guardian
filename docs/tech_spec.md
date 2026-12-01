@@ -233,7 +233,18 @@ Every benchmark run reports API calls and cache hits.
 `kb/*.md`: runbooks and playbooks written for this project, with front matter (`id`, `category`,
 `signals`, `commands`). Chunked by section. Retrieval: own BM25 plus FAISS over BGE-small,
 combined with `retrieval.hybrid_alpha`. Public log datasets may inform wording; none is copied
-without a licence check.
+without a licence check. The embeddings are cached by a hash of the runbook text and rebuilt when
+any runbook changes.
+
+Query: the server's most common ERROR messages in the last 30 minutes plus a phrase for each metric
+above its critical threshold. Runbook front matter lists the `commands` it supports and machine-checkable
+`signals` (metric conditions and log patterns); the command policy (section 6) uses both.
+
+Dev result (`python -m src.evaluate retrieval --split dev`): the scenario's runbook is in the top 3
+for 7 of 7 dev scenarios that have one. Retrieval does **not** detect a missing runbook (the
+certificate-expiry scenario scored 0.79 against 0.82 to 0.91 for real matches), so `min_score` is
+only a floor; the Diagnostician's "unknown" answer and the command policy handle that case. The
+runbooks and the scenarios have the same author and share vocabulary, so this is an easy test.
 
 ## 10. API, chat and dashboard
 

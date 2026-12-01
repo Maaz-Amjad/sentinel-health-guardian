@@ -1,8 +1,8 @@
 """MCP server with exactly four tools, over stdio.
 
 Every tool returns a dict with a "status". A tool that finds nothing says so; it never fills
-gaps, and it never raises to the client. query_knowledge_base and execute_system_command are
-filled in by later phases; until then they refuse.
+gaps, and it never raises to the client. execute_system_command is filled in by a later phase;
+until then it refuses.
 
 Run: python -m mcp_server.server [--source provided|scenario]
 """
@@ -150,8 +150,8 @@ def _guarded(tool: str, action: Callable[[], dict[str, Any]]) -> dict[str, Any]:
 
 
 def build_server(config: dict[str, Any] | None = None, root: Path = ROOT,
-                 client: Any = None, embedder: Any = None) -> FastMCP:
-    """client and embedder are replaced by fakes in tests."""
+                 client: Any = None, embedder: Any = None, kb: Any = None) -> FastMCP:
+    """client, embedder and kb are replaced by fakes in tests."""
     config = config or load_config()
     server = FastMCP("sentinel", log_level="WARNING")
     shared: dict[str, Any] = {}
@@ -172,11 +172,24 @@ def build_server(config: dict[str, Any] | None = None, root: Path = ROOT,
             "status": "blocked", "rule": "unavailable", "simulated": True,
             "message": "command execution is not built yet; nothing was run"})
 
+    def search_runbooks(query: str, k: int) -> dict[str, Any]:
+        from src import kb as knowledge
+
+        if "kb" not in shared:
+            shared["kb"] = kb or knowledge.build(config, root, embedder)
+        passages = shared["kb"].search(query[:2000], max(1, min(k, 10)))
+        floor = shared["kb"].min_score
+        if not passages or passages[0]["score"] < floor:
+            return {"status": "no_match", "passages": [], "min_score": floor,
+                    "best_score": passages[0]["score"] if passages else None,
+                    "message": "no runbook matches this query"}
+        return {"status": "ok", "passages": passages, "min_score": floor}
+
     @server.tool()
-    def query_knowledge_base(query: str, k: int = 3) -> dict[str, Any]:
-        """Search the runbooks."""
-        return _guarded("query_knowledge_base", lambda: {
-            "status": "unavailable", "passages": [], "message": "the knowledge base is not built yet"})
+    async def query_knowledge_base(query: str, k: int = 3) -> dict[str, Any]:
+        """Search the runbooks. Returns passages with ids and scores, or says nothing matches."""
+        return await anyio.to_thread.run_sync(
+            _guarded, "query_knowledge_base", lambda: search_runbooks(query, k))
 
     def ask_database(question: str) -> dict[str, Any]:
         from src.embed import default_embedder
@@ -207,11 +220,15 @@ def preload() -> None:
         import dotenv  # noqa: F401
         from google import genai  # noqa: F401
 
+        import faiss  # noqa: F401
+
         import src.nl2sql  # noqa: F401
+        from src import kb as knowledge
         from src.embed import default_embedder
 
         try:
             default_embedder().encode(["warm up"])
+            knowledge.build()                      # also writes the embedding cache
         except Exception as exc:  # noqa: BLE001 - e.g. model not downloaded yet
             log_event("preload_failed", "warning", error=type(exc).__name__)
 

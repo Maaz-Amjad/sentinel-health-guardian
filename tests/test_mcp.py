@@ -60,8 +60,10 @@ def test_exactly_four_tools_over_stdio() -> None:
         async with stdio_client(params) as (read, write):
             async with ClientSession(read, write) as session:
                 await session.initialize()
-                answer = await session.call_tool("query_knowledge_base", {"query": "anything"})
-                assert answer.structuredContent["status"] == "unavailable"
+                answer = await session.call_tool(
+                    "query_knowledge_base", {"query": "No space left on device. disk usage very high"})
+                found = answer.structuredContent
+                assert found["status"] == "ok" and found["passages"][0]["runbook"] == "disk-full-logs"
                 return [t.name for t in (await session.list_tools()).tools]
 
     names = asyncio.run(run())
@@ -150,7 +152,6 @@ def test_missing_data_is_said_not_invented() -> None:
     ("execute_system_command",
      {"command": "system_reboot", "server_id": "SRV-002", "incident_id": "i", "runbook_id": "r",
       "approval_token": "anything"}, "blocked"),
-    ("query_knowledge_base", {"query": "disk full"}, "unavailable"),
 ])
 def test_unbuilt_tools_refuse(scenario_root: Path, tool: str, arguments: dict, status: str) -> None:
     out = result(scenario_root, tool, arguments)
@@ -171,3 +172,30 @@ def test_query_database_through_the_gateway(scenario_root: Path, tmp_path: Path)
     out = asyncio.run(run()).structuredContent
     assert out["status"] == "ok" and out["rows"] == [[6]] and out["llm_calls"] == 1
     assert out["sql"] == "SELECT count(*) AS n FROM servers"
+
+
+class FakeKB:
+    """Stands in for the knowledge base; the real one is tested in test_kb.py."""
+
+    min_score = 0.5
+
+    def __init__(self, best: float) -> None:
+        self.best = best
+
+    def search(self, query: str, k: int) -> list[dict]:
+        return [{"id": "disk-full-logs#symptoms", "runbook": "disk-full-logs", "title": "Disk full",
+                 "category": "disk_full_logs", "section": "Symptoms", "text": "t", "score": self.best}] * k
+
+
+@pytest.mark.parametrize("best, status", [(0.9, "ok"), (0.2, "no_match")])
+def test_query_knowledge_base_reports_a_match_or_says_nothing_matches(
+    scenario_root: Path, best: float, status: str
+) -> None:
+    async def run() -> Any:
+        server = build_server(config(), scenario_root, kb=FakeKB(best))
+        async with create_connected_server_and_client_session(server._mcp_server) as session:
+            return await session.call_tool("query_knowledge_base", {"query": "disk full", "k": 2})
+
+    out = asyncio.run(run()).structuredContent
+    assert out["status"] == status
+    assert bool(out["passages"]) == (status == "ok") and (status == "ok" or out["best_score"] == 0.2)

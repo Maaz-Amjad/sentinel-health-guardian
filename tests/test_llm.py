@@ -209,6 +209,7 @@ def test_missing_key_is_a_clean_failure(monkeypatch: pytest.MonkeyPatch, tmp_pat
     from src import llm
     monkeypatch.undo()                                  # restore the real gemini_transport
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("SENTINEL_OFFLINE", raising=False)    # whatever the caller exported
     monkeypatch.setattr(dotenv, "load_dotenv", lambda *a, **k: False)   # never read .env in tests
     monkeypatch.setattr(llm, "log_event", lambda *a, **k: None)
     with pytest.raises(LLMUnavailable, match="GEMINI_API_KEY is not set"):

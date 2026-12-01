@@ -173,18 +173,74 @@ def run_nl2sql(split: str, system: str, client: LLMClient, embedder: Any,
     return rows, summarise(rows, config["seed"])
 
 
+def scenario_telemetry(scenario: Any, config: dict[str, Any], folder: Path) -> dict[str, Any]:
+    """What get_system_logs returns for the scenario's server, in a temporary project root."""
+    from mcp_server.server import system_logs
+    from src.data import build_runtime
+
+    data = config["data"]
+    baseline = build_baseline(folder / data["scenario_db"], config["seed"])
+    build_runtime(scenario.scenario_id, baseline, folder / data["runtime_db"], config["seed"])
+    return system_logs(config | {"data": data | {"source": "scenario"}}, folder, scenario.server_id,
+                       None, 30, 200)
+
+
+def run_retrieval(split: str, config: dict[str, Any], knowledge: Any) -> list[dict[str, Any]]:
+    """Is the scenario's runbook among the top-k passages? No model is called."""
+    from src.data import load_scenarios
+    from src.diagnose import build_query
+
+    have = {r.category for r in knowledge.runbooks}
+    rows = []
+    for scenario in load_scenarios().values():
+        if scenario.split != split:
+            continue
+        with tempfile.TemporaryDirectory() as folder:
+            telemetry = scenario_telemetry(scenario, config, Path(folder))
+        query = build_query(telemetry, scenario.server_id, config["monitor"])
+        top = knowledge.search(query, config["retrieval"]["top_k"])
+        categories = [p["category"] for p in top]
+        wanted = scenario.category in have
+        rows.append({
+            "scenario": scenario.scenario_id, "category": scenario.category, "has_runbook": int(wanted),
+            "top_categories": " ".join(categories), "best_score": top[0]["score"],
+            "hit_at_1": int(wanted and categories[0] == scenario.category),
+            "hit_at_k": int(wanted and scenario.category in categories),
+            "no_match": int(top[0]["score"] < knowledge.min_score),
+        })
+    return rows
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("benchmark", choices=("nl2sql",))
+    parser.add_argument("benchmark", choices=("nl2sql", "retrieval"))
     parser.add_argument("--split", choices=("dev", "test"), default="dev")
     parser.add_argument("--system", choices=("guarded", "baseline"), default="guarded")
-    parser.add_argument("--limit", type=int, required=True, help="most real API calls this run may make")
+    parser.add_argument("--limit", type=int, help="most real API calls this run may make")
     parser.add_argument("--final", action="store_true", help="allow the test split (Phase 9, once)")
     args = parser.parse_args()
     if args.split == "test" and not args.final:
         parser.error("the test split is run once, in Phase 9, with --final")
     config = load_config()
     set_seed(config["seed"])
+    if args.benchmark == "retrieval":
+        from src import kb
+
+        rows = run_retrieval(args.split, config, kb.build(config))
+        write_csv(RESULTS / f"retrieval_{args.split}.csv", rows)
+        covered = [r for r in rows if r["has_runbook"]]
+        for r in rows:
+            print(f"{r['scenario']} {r['category']:26s} top3: {r['top_categories']:55s} "
+                  f"best {r['best_score']:.3f} {'no_match' if r['no_match'] else ''}")
+        k = config["retrieval"]["top_k"]
+        print(f"hit@1 {sum(r['hit_at_1'] for r in covered)}/{len(covered)} | hit@{k} "
+              f"{sum(r['hit_at_k'] for r in covered)}/{len(covered)} | no runbook: "
+              f"{sum(r['no_match'] for r in rows if not r['has_runbook'])} of "
+              f"{sum(not r['has_runbook'] for r in rows)} reported no_match | runbook scenarios wrongly "
+              f"no_match: {sum(r['no_match'] for r in covered)}")
+        return
+    if args.limit is None:
+        parser.error("--limit is required for nl2sql")
     client = LLMClient(config, max_calls=args.limit)
     embedder = default_embedder() if args.system == "guarded" else None
     rows, summary = run_nl2sql(args.split, args.system, client, embedder, config)

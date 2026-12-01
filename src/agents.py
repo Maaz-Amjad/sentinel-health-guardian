@@ -36,6 +36,14 @@ DATA_INTELLIGENCE = Role(
     "and you never guess.")
 
 
+DIAGNOSTICIAN = Role(
+    "diagnose", "Diagnostician Agent",
+    "Name the most likely root cause of an infrastructure problem, using only the evidence and "
+    "runbook passages you are given",
+    "You are a careful site reliability engineer. You cite the runbook passages you rely on, and "
+    "you answer 'unknown' when the evidence does not fit any of them.")
+
+
 def run_role(role: Role, task: str, expected_output: str, client: LLMClient,
              schema: type[BaseModel] | None = None, budget: Budget | None = None) -> Reply:
     """Run one crew of one agent and return what the model said.
