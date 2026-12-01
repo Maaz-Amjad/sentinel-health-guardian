@@ -6,6 +6,7 @@ only listed functions. Layer 2 (db.run_select): read-only file, authorizer, row 
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 import sqlglot
@@ -22,9 +23,13 @@ FORBIDDEN_NODES = (exp.Insert, exp.Update, exp.Delete, exp.Drop, exp.Create, exp
 # sqlglot's names for allowed functions that it parses into its own classes
 SQLGLOT_NAMES = frozenset({
     "if", "ts_or_ds_to_timestamp", "time_to_str", "unix_to_time", "date_trunc", "timestamp",
-    "current_date", "str_position", "group_concat", "left", "case", "cast", "and", "or", "xor",
-    "exists", "char_length",
+    "group_concat", "left", "case", "cast", "and", "or", "xor", "exists", "char_length",
 })
+# "Now" is the database's reference time, never the wall clock (db.py enforces this too)
+CLOCK_LITERALS = {"now", "subsec", "subsecond", "localtime"}
+CLOCK_CALLS = re.compile(
+    r"\b(?:date|time|datetime|julianday|unixepoch)\s*\(\s*\)|\bstrftime\s*\(\s*'[^']*'\s*\)"
+    r"|\bcurrent_(?:date|time|timestamp)\b", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -32,6 +37,7 @@ class Verdict:
     ok: bool
     reason: str
     sql: str = ""        # what to execute: the original text inside a row limit
+    local_names: frozenset[str] = frozenset()      # CTEs the query defines
 
 
 def _function_name(node: exp.Func) -> str:
@@ -62,10 +68,14 @@ def check(sql: str, schema: Schema, max_rows: int = 200) -> Verdict:
         return _reject("only SELECT is allowed")
     if any(isinstance(node, FORBIDDEN_NODES) for node in root.walk()):
         return _reject("only reading is allowed")
+    if CLOCK_CALLS.search(text) or any(
+            lit.is_string and lit.this.strip().lower() in CLOCK_LITERALS
+            for lit in root.find_all(exp.Literal)):
+        return _reject("the wall clock is not available; use the reference time")
 
     tables = {name.lower(): {c.lower() for c, _ in columns} for name, columns in schema.items()}
     ctes = {cte.alias_or_name.lower() for cte in root.find_all(exp.CTE)}
-    sources: dict[str, str] = {}                  # alias or name -> real table
+    sources: dict[str, set[str]] = {}             # alias or name -> real tables, over all scopes
     for table in root.find_all(exp.Table):
         name = table.name.lower()
         if table.args.get("db") or table.args.get("catalog"):
@@ -76,7 +86,7 @@ def check(sql: str, schema: Schema, max_rows: int = 200) -> Verdict:
             continue
         if name not in tables:
             return _reject(f"unknown table: {name}")
-        sources[table.alias_or_name.lower()] = name
+        sources.setdefault(table.alias_or_name.lower(), set()).add(name)
 
     # names a query may define for itself: output aliases and CTE column lists
     defined = {a.alias.lower() for a in root.find_all(exp.Alias) if a.alias}
@@ -88,13 +98,15 @@ def check(sql: str, schema: Schema, max_rows: int = 200) -> Verdict:
             continue
         name, qualifier = column.name.lower(), column.table.lower()
         if qualifier in sources:
-            if name not in tables[sources[qualifier]]:
+            if not any(name in tables[table] for table in sources[qualifier]):
                 return _reject(f"unknown column: {qualifier}.{name}")
         elif name not in all_columns | defined:
             return _reject(f"unknown column: {name}")
 
     for node in root.find_all(exp.Func):
-        if isinstance(node, (exp.Connector, exp.Predicate)):
+        # operators, COLLATE, and wrappers sqlglot adds around a date function's argument
+        if (isinstance(node, (exp.Connector, exp.Predicate, exp.Collate))
+                or type(node).__name__.startswith("TsOrDs")):
             continue
         name = _function_name(node)
         class_name = type(node).__name__.lower()
@@ -103,4 +115,4 @@ def check(sql: str, schema: Schema, max_rows: int = 200) -> Verdict:
         if name not in ALLOWED_FUNCTIONS | SQLGLOT_NAMES and class_name not in ALLOWED_FUNCTIONS:
             return _reject(f"function not allowed: {name}")
 
-    return Verdict(True, "ok", f"SELECT * FROM (\n{text}\n) LIMIT {int(max_rows)}")
+    return Verdict(True, "ok", f"SELECT * FROM (\n{text}\n) LIMIT {int(max_rows)}", frozenset(ctes))

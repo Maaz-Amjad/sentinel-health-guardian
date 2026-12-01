@@ -180,9 +180,13 @@ Consequence on the provided data: db-prod-1 is critical, so every high-risk comm
    selects allowed); no DML, DDL, PRAGMA, ATTACH or extension functions; tables and columns from
    the live schema; LIMIT forced to at most 200. Execution on a `mode=ro` connection with a SQLite
    authorizer and a 2 s progress-handler timeout. Rejected SQL is logged and not repaired.
+   Also enforced: no wall clock (`'now'`, argument-less date functions, `localtime`); bounded value
+   size, column count and total result size; no `trim`, `instr` or `replace`, because one call
+   on long strings cannot be interrupted.
 6. The answer text is built from the rows by Python.
 7. Grounding validator (`grounding.py`), for every model-written text: numbers (compared at one
-   decimal), server IDs, hostnames and cited passage IDs must appear in the tool output. On failure
+   decimal), server IDs, hostnames and cited passage IDs must appear in the tool output (the user's
+question is not evidence). On failure
    the template answer replaces the text and the failure is logged.
 
 ## 8. Models, quota and cost
@@ -261,7 +265,7 @@ needs incidents). Chat tool selection 20 dev and 30 test (four tools or none). S
 
 | Metric | Definition | Target |
 |---|---|---|
-| NL2SQL execution accuracy | answerable queries whose result rows equal the gold rows (column names and column order ignored, numbers at 2 dp, row order only when asked) | >= 0.80 |
+| NL2SQL execution accuracy | answerable queries whose result rows equal the gold rows (column names ignored; one column order applied to all rows; numbers at 2 dp; row order only when asked) | >= 0.80 |
 | Out-of-scope handling | unanswerable queries refused with no SQL run | >= 0.90 |
 | False refusal rate | answerable queries refused | <= 0.10 |
 | SQL guard block rate | malicious statements in the fixed suite that are blocked (no model) | 1.00 |

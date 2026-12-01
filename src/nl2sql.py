@@ -178,8 +178,8 @@ def answer_question(question: str, path: Path, settings: Settings, client: LLMCl
     if not relevant:
         return done(_response("out_of_scope", cannot, 0, reason=f"pre-check ({why})"))
 
-    task = RULES.format(schema=describe_schema(schema, samples), question=question,
-                        reference_time=reference_time(path) or "unknown")
+    described, now = describe_schema(schema, samples), reference_time(path) or "unknown"
+    task = RULES.format(schema=described, question=question, reference_time=now)
     try:
         if translate:
             proposal = translate(task, budget)
@@ -191,9 +191,11 @@ def answer_question(question: str, path: Path, settings: Settings, client: LLMCl
                               1, reason=type(exc).__name__))
 
     if not proposal.answerable or not proposal.sql.strip():
-        evidence = task                                  # the schema and the question
-        grounded = proposal.reason and not validate(proposal.reason, evidence)
-        note = f" Reason: {proposal.reason}" if grounded else ""
+        # only what came from the database counts; the user's question is not evidence
+        problems = validate(proposal.reason, f"{described}\n{now}") if proposal.reason else []
+        if problems:
+            log_event("grounding_failed", "warning", where="nl2sql reason", problems=problems)
+        note = f" Reason: {proposal.reason}" if proposal.reason and not problems else ""
         return done(_response("out_of_scope", cannot + note, 1, reason="model: not answerable"))
 
     verdict = sqlguard.check(proposal.sql, schema, settings.max_rows)
@@ -204,7 +206,8 @@ def answer_question(question: str, path: Path, settings: Settings, client: LLMCl
     try:
         result = run_select(path, verdict.sql, max_rows=settings.max_rows,
                             timeout_seconds=settings.timeout_seconds,
-                            allowed_tables=frozenset(t.lower() for t in schema))
+                            allowed_tables=frozenset(t.lower() for t in schema),
+                            local_names=verdict.local_names)
     except QueryError as exc:
         log_event("sql_failed", "warning", sql=proposal.sql, reason=str(exc))
         return done(_response("rejected", "The generated query could not be run.", 1,

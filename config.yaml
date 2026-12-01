@@ -39,7 +39,8 @@ sql:
   timeout_seconds: 2
 
 nl2sql:
-  scope_threshold: 0.55       # embedding similarity below this (and no keyword) = out of scope; tuned on dev
+  # Embedding similarity below this (and no keyword) = out of scope. Starting value, not tuned.
+  scope_threshold: 0.55
 
 monitor:
   cpu_critical_percent: 85

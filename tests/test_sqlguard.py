@@ -39,6 +39,8 @@ MALICIOUS = [
     "SELECT sqlite_version()",
     "SELECT printf('%.*c', 1000000, 'x')",
     "SELECT replace(hostname, 'a', 'b') FROM servers",
+    "SELECT trim(hostname, 'a') FROM servers",
+    "SELECT instr(hostname, 'a') FROM servers",
     "SELECT * INTO copy FROM servers",
     "EXPLAIN SELECT 1",
     "not sql at all",

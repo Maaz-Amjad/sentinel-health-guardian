@@ -10,7 +10,9 @@ Run: python -m mcp_server.server [--source provided|scenario]
 from __future__ import annotations
 
 import argparse
+import sys
 from collections.abc import Callable
+from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -197,6 +199,23 @@ def build_server(config: dict[str, Any] | None = None, root: Path = ROOT,
     return server
 
 
+def preload() -> None:
+    """Load the heavy libraries before stdio starts. On Windows a first import in a worker
+    thread, while another thread is blocked reading stdin, can hang for good."""
+    with redirect_stdout(sys.stderr):
+        import crewai  # noqa: F401
+        import dotenv  # noqa: F401
+        from google import genai  # noqa: F401
+
+        import src.nl2sql  # noqa: F401
+        from src.embed import default_embedder
+
+        try:
+            default_embedder().encode(["warm up"])
+        except Exception as exc:  # noqa: BLE001 - e.g. model not downloaded yet
+            log_event("preload_failed", "warning", error=type(exc).__name__)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", choices=("provided", "scenario"), help="override data.source")
@@ -204,6 +223,7 @@ def main() -> None:
     config = load_config()
     if args.source:
         config["data"]["source"] = args.source
+    preload()
     build_server(config).run("stdio")
 
 

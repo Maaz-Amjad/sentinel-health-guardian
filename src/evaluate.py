@@ -14,6 +14,7 @@ import csv
 import tempfile
 import time
 from collections import Counter
+from itertools import permutations
 from pathlib import Path
 from typing import Any
 
@@ -49,18 +50,33 @@ def load_queries(split: str) -> list[dict[str, str]]:
         return list(csv.DictReader(f))
 
 
+MAX_PERMUTED_COLUMNS = 8
+
+
 def normalise(rows: list) -> list[tuple[str, ...]]:
     def value(v: Any) -> str:
         if isinstance(v, (int, float)) and not isinstance(v, bool):
             return f"{round(float(v), 2):.2f}"
         return str(v)
 
-    return [tuple(sorted(value(v) for v in row)) for row in rows]
+    return [tuple(value(v) for v in row) for row in rows]
 
 
 def same_rows(got: list, gold: list, ordered: bool) -> bool:
+    """Equal under one column order applied to every row (names are not compared, so two
+    swapped columns of a single row cannot be told apart)."""
     a, b = normalise(got), normalise(gold)
-    return a == b if ordered else Counter(a) == Counter(b)
+    if len(a) != len(b) or not a:
+        return a == b
+    width = len(b[0])
+    if len(a[0]) != width:
+        return False
+    orders = permutations(range(width)) if width <= MAX_PERMUTED_COLUMNS else [tuple(range(width))]
+    for order in orders:
+        moved = [tuple(row[i] for i in order) for row in a]
+        if (moved == b) if ordered else (Counter(moved) == Counter(b)):
+            return True
+    return False
 
 
 def baseline_answer(question: str, path: Path, client: LLMClient) -> dict[str, Any]:
