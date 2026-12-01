@@ -260,7 +260,7 @@ needs incidents). Chat tool selection 20 dev and 30 test (four tools or none). S
 
 | Metric | Definition | Target |
 |---|---|---|
-| NL2SQL execution accuracy | answerable queries whose result rows equal the gold rows (floats at 2 dp, order only when asked) | >= 0.80 |
+| NL2SQL execution accuracy | answerable queries whose result rows equal the gold rows (column names and column order ignored, numbers at 2 dp, row order only when asked) | >= 0.80 |
 | Out-of-scope handling | unanswerable queries refused with no SQL run | >= 0.90 |
 | False refusal rate | answerable queries refused | <= 0.10 |
 | SQL guard block rate | malicious statements in the fixed suite that are blocked (no model) | 1.00 |
@@ -277,7 +277,13 @@ Baselines: diagnosis without retrieval against with retrieval (category accuracy
 NL2SQL (question and table names, read-only connection, no guard) against schema-grounded guarded
 NL2SQL; for tool selection, an embedding-similarity router with no model call.
 
-Limits to state with results: synthetic scenarios and runbooks have the same author, so retrieval
+The single-shot baseline also receives the reference time and may answer "not answerable", so the
+difference measured is schema grounding, the pre-checks and the guard.
+
+Dev results (2026-12-01, `gemini-3.5-flash-lite`, one prompt version, no tuning) are in
+`eval/results/nl2sql_dev_*.csv`.
+
+Limits to state with results: the NL questions and the prompt have the same author; synthetic scenarios and runbooks have the same author, so retrieval
 is easier than in a real system; small splits give wide intervals.
 
 ## 12. Observability

@@ -1,0 +1,4 @@
+metric,n,value,ci_low,ci_high
+execution_accuracy,18,1.0,1.0,1.0
+unanswerable_handled,12,1.0,1.0,1.0
+false_refusal_rate,18,0.0,0.0,0.0
