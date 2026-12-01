@@ -196,6 +196,17 @@ def test_run_limit(tmp_path: Path) -> None:
         client.generate("monitor", "2")
 
 
+def test_offline_attempts_are_not_logged_or_counted(tmp_path: Path) -> None:
+    """Nothing is sent in offline mode, so nothing may count against the daily cap or rate limits."""
+    cfg = config()
+    cfg["llm"]["provider"] = "offline"
+    client = LLMClient(cfg, root=tmp_path)
+    for _ in range(3):
+        with pytest.raises(LLMUnavailable, match="offline"):
+            client.generate("monitor", "p")
+    assert client.calls_made == 0 and not client.call_log_path.exists()
+
+
 def test_offline_provider_uses_only_the_cache(tmp_path: Path) -> None:
     cfg = config()
     cfg["llm"]["provider"] = "offline"

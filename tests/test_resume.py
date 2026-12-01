@@ -7,7 +7,7 @@ from contextlib import closing
 
 import pytest
 
-from src.checkpoint import TextFileCheckpointSaver
+from src.checkpoint import CheckpointError, TextFileCheckpointSaver
 from src.gateway import Gateway
 from tests.support import AutoApprover, Manual
 from tests.test_graph import approval_secret, categories, real_kb, rig  # noqa: F401 (fixtures)
@@ -32,6 +32,12 @@ def crash_after_execute(gateway: Gateway):
     return Wrapped()
 
 
+def flatten(error: BaseException) -> list[BaseException]:
+    """An exception and, if it is a group (the gateway's task group wraps them), everything inside."""
+    inner = getattr(error, "exceptions", None)
+    return [error] if inner is None else [e for item in inner for e in flatten(item)]
+
+
 def metric_rows(w) -> int:
     with closing(sqlite3.connect(w.runtime)) as con:
         return con.execute("SELECT count(*) FROM metrics").fetchone()[0]
@@ -40,7 +46,8 @@ def metric_rows(w) -> int:
 async def test_every_query_the_loop_used_is_recorded(rig) -> None:
     state, _ = await rig("D01").run()
     steps = [q["step"] for q in state["queries"]]
-    assert steps[:3] == ["monitor", "investigate", "diagnose"] and steps[-1] == "verify"
+    assert list(dict.fromkeys(steps)) == ["monitor", "investigate", "diagnose", "verify"]    # in order
+    assert steps.count("monitor") >= 1 and steps[-1] == "verify"
     assert all(q["sql"].lstrip().upper().startswith(("SELECT", "WITH")) for q in state["queries"])
     assert any("FROM logs" in q["sql"] and q["step"] == "investigate" for q in state["queries"])
 
@@ -58,8 +65,9 @@ async def test_no_approval_token_is_ever_stored(rig, tmp_path) -> None:
 async def test_a_command_is_not_run_twice_when_the_incident_resumes_after_a_crash(rig, scenario_id) -> None:
     r = rig(scenario_id, approvals=AutoApprover())
     before = metric_rows(r.w)
-    with pytest.raises(Crash):
+    with pytest.raises(BaseException) as crashed:
         await r.run(wrap=crash_after_execute)
+    assert any(isinstance(e, Crash) for e in flatten(crashed.value))
     assert metric_rows(r.w) == before + 36                   # the command ran once
     state, _ = await r.run()                                 # resume from the checkpoint
     assert state["status"] == "resolved"
@@ -72,6 +80,7 @@ async def test_a_damaged_checkpoint_stops_the_incident_instead_of_restarting_it(
     path = TextFileCheckpointSaver(tmp_path / "checkpoints")._path("INC-1")
     path.write_text(path.read_text(encoding="utf-8")[:200], encoding="utf-8")
     before = metric_rows(r.w)
-    with pytest.raises(Exception, match="checkpoint"):
+    with pytest.raises(BaseException) as stopped:
         await r.run()
+    assert any(isinstance(e, CheckpointError) for e in flatten(stopped.value))
     assert metric_rows(r.w) == before and len(r.client.transport.requests) <= 8
