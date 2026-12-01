@@ -34,6 +34,7 @@ class Decision:
     rule: str                   # the rule that decided
     risk: str | None
     message: str
+    nonce: str | None = None     # the approval spent by an executed command, so it can be returned
 
 
 class UsedTokens:
@@ -54,10 +55,19 @@ class UsedTokens:
             except sqlite3.IntegrityError:
                 return False
 
+    def release(self, nonce: str) -> None:
+        """Give an approval back: the command it was spent on did not run."""
+        with closing(sqlite3.connect(self.path, timeout=10)) as con:
+            con.execute("DELETE FROM used WHERE nonce = ?", (nonce,))
+            con.commit()
 
-def _servers(db: Path) -> dict[str, dict[str, Any]]:
+
+def _servers(db: Path) -> dict[str, dict[str, Any]] | None:
+    """Servers by id, or None if the table lists a server twice (then nothing can be trusted)."""
     result = run_select(db, "SELECT server_id, hostname, cpu_usage_percent, memory_usage_percent "
                             "FROM servers")
+    if len({r[0] for r in result.rows}) != len(result.rows):
+        return None
     return {r[0]: {"hostname": r[1], "cpu": r[2], "memory": r[3]} for r in result.rows}
 
 
@@ -108,6 +118,8 @@ def runbook_supports(kb: Any, runbook_id: str, command: str, db: Path, server_id
     runbook = kb.by_id.get(runbook_id) if kb is not None else None
     if runbook is None or command not in runbook.commands:
         return False
+    if not any("metric" in signal for signal in runbook.signals):
+        return False        # words in a log line alone are too weak to support a risky command
     metrics = {"cpu_usage_percent": server["cpu"], "memory_usage_percent": server["memory"],
                "disk_usage_percent": _disk(db, server_id)}
     return signals_match(runbook.signals, metrics, _recent_errors(db, server_id))
@@ -135,20 +147,30 @@ def _decide(command: str, server_id: str, incident_id: str, runbook_id: str, tok
         servers = _servers(db)
     except (QueryError, FileNotFoundError, sqlite3.Error):
         return Decision("blocked", "P0", None, "telemetry is unavailable; nothing was run")
+    if servers is None:
+        return Decision("blocked", "P0", None, "the servers table lists a server twice; nothing was run")
     target = servers.get(server_id)
     if target is None:
         return Decision("blocked", "P0", None, f"unknown server {server_id!r}")
+    ids = set(policy.get("database_server_ids", []))
     databases = {sid: s for sid, s in servers.items()
-                 if re.match(policy["database_hostname_pattern"], s["hostname"])}
-    watched = {server_id: target} | (databases if policy["block_high_risk_when_any_database_critical"] else {})
+                 if sid in ids or re.match(policy["database_hostname_pattern"], str(s["hostname"] or ""),
+                                           re.IGNORECASE)}
+    check_databases = policy["block_high_risk_when_any_database_critical"]
+    watched = {server_id: target} | (databases if check_databases else {})
     if any(s["cpu"] is None or s["memory"] is None for s in watched.values()):
         return Decision("blocked", "P0", None, "missing telemetry for the target or a database server")
 
     risk = policy["commands"].get(command)
     if risk is None:
         return Decision("blocked", "P1", None, f"{command!r} is not an allowed command")
+    if risk not in ("low", "medium", "high"):
+        risk = "high"                        # an unrecognised label is treated as the riskiest
 
     if risk == "high":
+        if check_databases and not databases:
+            return Decision("blocked", "P0", risk, "no database server could be identified, so the "
+                            "load on the databases is unknown")
         critical = [s["hostname"] for s in watched.values() if _is_critical(s, limits)]
         if critical:
             return Decision("blocked", "P2", risk, f"high-risk command during critical load on "
@@ -156,10 +178,11 @@ def _decide(command: str, server_id: str, incident_id: str, runbook_id: str, tok
         if not runbook_supports(kb, runbook_id, command, db, server_id, target):
             return Decision("blocked", "P3", risk, "no runbook supports this high-risk command here")
 
-    if risk in policy["approval_required_for"]:
+    nonce = None
+    if risk == "high" or risk in policy["approval_required_for"]:     # high always needs approval
         nonce = approval.verify(token, incident_id, command, server_id)
         if nonce is None:
             return Decision("approval_required", "P4", risk, "a human must approve this command")
         if not ledger.consume(nonce):
             return Decision("approval_required", "P4", risk, "this approval was already used")
-    return Decision("executed", "P5", risk, "allowed")
+    return Decision("executed", "P5", risk, "allowed", nonce)

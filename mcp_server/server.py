@@ -175,13 +175,22 @@ def build_server(config: dict[str, Any] | None = None, root: Path = ROOT,
         except Exception:  # noqa: BLE001 - without runbooks the policy still runs, and blocks P3
             runbooks = None
         db = active_db(config, root)
+        ledger = policy.UsedTokens(root / config["policy"]["ledger_path"])
         decision = policy.decide(command, server_id, incident_id, runbook_id, approval_token, config,
-                                 db, runbooks, policy.UsedTokens(root / config["policy"]["ledger_path"]))
+                                 db, runbooks, ledger)
         result = {"status": decision.status, "rule": decision.rule, "risk": decision.risk,
                   "message": decision.message, "simulated": True}
         if decision.status == "executed":
-            result["output"] = simulator.apply(command, server_id, root / config["data"]["runtime_db"],
-                                               config["seed"])
+            runtime = root / config["data"]["runtime_db"]
+            try:
+                # only the database that was checked may be changed
+                result["output"] = simulator.apply(command, server_id,
+                                                   runtime if db.resolve() == runtime.resolve() else None,
+                                                   config["seed"])
+            except BaseException:
+                if decision.nonce:
+                    ledger.release(decision.nonce)      # nothing ran, so the approval is not spent
+                raise
         return result
 
     @server.tool()

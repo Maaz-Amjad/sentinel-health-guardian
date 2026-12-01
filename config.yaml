@@ -51,7 +51,8 @@ monitor:
   min_errors_in_window: 5
 
 policy:
-  database_hostname_pattern: "^db-"
+  database_hostname_pattern: "^db-"        # matched without regard to case
+  database_server_ids: [SRV-002, SRV-005]  # also database servers, whatever they are called
   block_high_risk_when_any_database_critical: true
   approval_required_for: [medium, high]
   approval_ttl_seconds: 900

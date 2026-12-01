@@ -112,6 +112,16 @@ def test_it_is_deterministic(world, tmp_path: Path) -> None:
     assert hashes[0] == hashes[1]
 
 
+def test_a_rebuilt_runtime_starts_without_old_progress(world) -> None:
+    w = world("D01")
+    run(w, "rotate_logs", "SRV-003")
+    assert not any(a[0] == "SRV-003" for a in anomalies(w))
+    w = world("D01")                                    # the same scenario, built again
+    assert ("SRV-003", "error_rate") in anomalies(w)
+    run(w, "rotate_logs", "SRV-003")
+    assert not any(a[0] == "SRV-003" for a in anomalies(w))
+
+
 def test_the_data_pack_is_never_changed(tmp_path: Path) -> None:
     pack = ROOT / "system_telemetry.db"
     if not pack.exists():

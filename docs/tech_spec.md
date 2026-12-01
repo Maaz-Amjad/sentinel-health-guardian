@@ -151,6 +151,18 @@ The policy fails closed.
 | P4 | medium or high risk without a valid approval token | approval_required |
 | P5 | otherwise | executed (simulated) |
 
+Details that keep the rules from being weakened by data or configuration:
+- Database servers are those whose hostname matches `database_hostname_pattern` (any case) or whose
+  id is in `database_server_ids`. If none can be identified, a high-risk command is blocked (P0).
+- A `servers` table that lists one server twice is P0 for every command.
+- A high-risk command always needs approval, whatever `approval_required_for` says; an unrecognised
+  risk label counts as high.
+- A runbook supports a high-risk command only if it declares at least one metric signal (log words
+  alone are too weak) and every metric signal holds; log patterns use word boundaries.
+- An approval is spent when its command runs. If the simulator then fails, the approval is returned.
+- Only the database that was checked is changed; the simulator keeps its own state in a separate file
+  next to the runtime database, so no database question can read which commands worked.
+
 Risk levels: low = check_service_status, clear_cache, rotate_logs; medium = restart_service,
 flush_connection_pool, scale_out; high = kill_process, drop_table, system_reboot.
 

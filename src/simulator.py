@@ -4,7 +4,8 @@ A deterministic state machine over the runtime database: each scenario has a kno
 commands. Applying one that is not in the set changes nothing; once every fixing command has been
 applied the target server returns to healthy. Either way time moves on by half an hour, so an
 unfixed fault keeps producing errors and a fixed one stops. The agents are never told which it was:
-they have to verify through telemetry.
+they have to verify through telemetry. For that reason the bookkeeping lives in its own file next
+to the runtime database, never inside it, where a database question could read it.
 
 Data pack (no scenario): commands are accepted and nothing changes.
 """
@@ -19,12 +20,13 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from src.data import (FAULT_MESSAGES, FAULT_STEPS, SERVERS, STEP_MINUTES, Scenario, add_log,
-                      current_scenario, fault_metrics, stamp, sync_servers)
+                      current_scenario, fault_metrics, stamp, state_path, sync_servers)
 
 HEALTHY = {"cpu_usage_percent": 40.0, "memory_usage_percent": 55.0, "disk_usage_percent": 50.0}
+LOCK_TIMEOUT_SECONDS = 10
 
 
-def _state(con: sqlite3.Connection) -> dict:
+def _load(con: sqlite3.Connection) -> dict:
     con.execute("CREATE TABLE IF NOT EXISTS sim_state (key TEXT PRIMARY KEY, value TEXT)")
     row = dict(con.execute("SELECT key, value FROM sim_state").fetchall())
     return {"applied": json.loads(row.get("applied", "[]")), "tick": int(row.get("tick", 0))}
@@ -72,20 +74,36 @@ def _advance(con: sqlite3.Connection, scenario: Scenario, healed: bool, tick: in
     sync_servers(con)
 
 
-def apply(command: str, server_id: str, runtime_db: Path, seed: int = 42) -> str:
-    """Pretend to run `command` on `server_id` and return what a terminal would show."""
+def apply(command: str, server_id: str, runtime_db: Path | None, seed: int = 42) -> str:
+    """Pretend to run `command` on `server_id` and return what a terminal would show.
+
+    runtime_db is None when the database that was checked is not the runtime database:
+    then nothing changes.
+    """
     hostname = next((s[1] for s in SERVERS if s[0] == server_id), server_id)
     output = f"[simulated] {command} on {hostname}: completed"
-    scenario = current_scenario(runtime_db)
-    if scenario is None or not runtime_db.is_file():
+    if runtime_db is None or not runtime_db.is_file():
         return output
-    with closing(sqlite3.connect(runtime_db)) as con:
-        state = _state(con)
-        if server_id == scenario.server_id and command in scenario.fix_commands \
-                and command not in state["applied"]:
-            state["applied"].append(command)
-        state["tick"] += 1
-        _advance(con, scenario, is_healed(scenario, state["applied"]), state["tick"], seed)
-        _save(con, state)
-        con.commit()
+    scenario = current_scenario(runtime_db)
+    if scenario is None:
+        return output
+    # One writer at a time: the state file is locked for the whole step, so two applies cannot
+    # interleave their ticks.
+    with closing(sqlite3.connect(state_path(runtime_db), timeout=LOCK_TIMEOUT_SECONDS,
+                                 isolation_level=None)) as state_con:
+        state_con.execute("BEGIN IMMEDIATE")
+        try:
+            state = _load(state_con)
+            if server_id == scenario.server_id and command in scenario.fix_commands \
+                    and command not in state["applied"]:
+                state["applied"].append(command)
+            state["tick"] += 1
+            with closing(sqlite3.connect(runtime_db, timeout=LOCK_TIMEOUT_SECONDS)) as con:
+                _advance(con, scenario, is_healed(scenario, state["applied"]), state["tick"], seed)
+                con.commit()
+            _save(state_con, state)
+            state_con.execute("COMMIT")
+        except BaseException:
+            state_con.execute("ROLLBACK")
+            raise
     return output

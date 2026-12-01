@@ -5,7 +5,7 @@ category: runaway_process
 commands: [kill_process]
 signals:
   - {metric: cpu_usage_percent, op: ">=", value: 75}
-  - {log: "cpu|busy|queue|starved|stuck|loop"}
+  - {log: '\b(?:cpu|busy|queue|queueing|starved|stuck|loop|spinning)\b'}
 ---
 
 ## Symptoms

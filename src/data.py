@@ -256,11 +256,18 @@ def build_runtime(scenario_id: str, baseline: Path, runtime: Path, seed: int = 4
         inject_fault(con, scenario, seed)
         con.commit()
     marker_path(runtime).write_text(scenario_id, encoding="utf-8")   # only the id, no answer
+    state_path(runtime).unlink(missing_ok=True)       # a new runtime starts without old progress
     return runtime
 
 
 def marker_path(runtime: Path) -> Path:
     return runtime.with_suffix(".scenario")
+
+
+def state_path(runtime_db: Path) -> Path:
+    """Where the simulator keeps which commands were applied: next to the runtime database,
+    never inside it, so that a database question cannot read it."""
+    return runtime_db.with_name(runtime_db.stem + ".state.db")
 
 
 def current_scenario(runtime: Path) -> Scenario | None:
