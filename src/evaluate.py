@@ -1,0 +1,189 @@
+"""Benchmarks. NL2SQL: the guarded pipeline against a single-shot baseline.
+
+Run: python -m src.evaluate nl2sql --split dev --system guarded|baseline --limit N
+--limit caps the real API calls of the run. The test split needs --final (run it once).
+
+Result rows are compared with the gold SQL's rows: column names and order are ignored, values
+at 2 decimals; row order matters only when the question asks for an order.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import tempfile
+import time
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from pydantic import BaseModel
+
+from src import ROOT, load_config, set_seed
+from src.data import build_baseline
+from src.db import QueryError, get_schema, reference_time, run_select
+from src.embed import default_embedder
+from src.llm import LLMClient, LLMUnavailable
+from src.nl2sql import EXPECTED, Settings, answer_question
+
+EVAL = ROOT / "eval"
+RESULTS = EVAL / "results"
+
+BASELINE_PROMPT = """\
+Translate the question into one SQLite query. Tables: {tables}.
+Reference time: {reference_time}
+Set answerable to false, with sql empty, if the database cannot answer it.
+{expected}
+
+Question: {question}"""
+
+
+class BaselineAnswer(BaseModel):
+    answerable: bool
+    sql: str
+
+
+def load_queries(split: str) -> list[dict[str, str]]:
+    with open(EVAL / f"queries_{split}.csv", encoding="utf-8", newline="") as f:
+        return list(csv.DictReader(f))
+
+
+def normalise(rows: list) -> list[tuple[str, ...]]:
+    def value(v: Any) -> str:
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return f"{round(float(v), 2):.2f}"
+        return str(v)
+
+    return [tuple(sorted(value(v) for v in row)) for row in rows]
+
+
+def same_rows(got: list, gold: list, ordered: bool) -> bool:
+    a, b = normalise(got), normalise(gold)
+    return a == b if ordered else Counter(a) == Counter(b)
+
+
+def baseline_answer(question: str, path: Path, client: LLMClient) -> dict[str, Any]:
+    """Single shot: table names only, no checks. The connection is still read-only."""
+    prompt = BASELINE_PROMPT.format(tables=", ".join(get_schema(path)), question=question,
+                                    reference_time=reference_time(path), expected=EXPECTED.replace(
+                                        ' and "reason"', ""))
+    try:
+        reply = client.generate("nl2sql", prompt, schema=BaselineAnswer)
+    except LLMUnavailable as exc:
+        return {"status": "unavailable", "sql": None, "rows": [], "reason": str(exc), "llm_calls": 1}
+    proposal = BaselineAnswer.model_validate_json(reply.text)
+    if not proposal.answerable or not proposal.sql.strip():
+        return {"status": "out_of_scope", "sql": None, "rows": [], "reason": "model", "llm_calls": 1}
+    try:
+        result = run_select(path, proposal.sql.strip().rstrip(";"))
+    except QueryError as exc:
+        return {"status": "sql_error", "sql": proposal.sql, "rows": [], "reason": str(exc), "llm_calls": 1}
+    return {"status": "ok", "sql": proposal.sql, "rows": [list(r) for r in result.rows],
+            "reason": "", "llm_calls": 1}
+
+
+def score(query: dict[str, str], out: dict[str, Any], gold: list | None) -> dict[str, Any]:
+    """correct: right rows for an answerable question, or no SQL run for the others."""
+    if query["expected"] == "answer":
+        correct = out["status"] in ("ok", "missing_data") and out["sql"] is not None and (
+            same_rows(out["rows"], gold, query["ordered"] == "1")
+            or (out["status"] == "missing_data" and all(v is None for r in gold for v in r)))
+        refused = out["sql"] is None and out["status"] != "unavailable"
+    else:
+        refused = out["sql"] is None and out["status"] != "unavailable"
+        correct = refused
+    return {"id": query["id"], "category": query["category"], "database": query["database"],
+            "expected": query["expected"], "status": out["status"], "correct": int(correct),
+            "refused": int(refused), "llm_calls": out["llm_calls"], "sql": out["sql"] or "",
+            "reason": out["reason"]}
+
+
+def bootstrap(values: list[int], seed: int, resamples: int = 1000) -> tuple[float, float, float]:
+    """Mean and 95% percentile interval over questions."""
+    if not values:
+        return float("nan"), float("nan"), float("nan")
+    data = np.array(values, dtype=float)
+    rng = np.random.default_rng(seed)
+    means = data[rng.integers(0, len(data), (resamples, len(data)))].mean(axis=1)
+    low, high = np.percentile(means, [2.5, 97.5])
+    return float(data.mean()), float(low), float(high)
+
+
+def summarise(rows: list[dict[str, Any]], seed: int) -> list[dict[str, Any]]:
+    answerable = [r for r in rows if r["expected"] == "answer"]
+    others = [r for r in rows if r["expected"] == "refuse"]
+    metrics = {
+        "execution_accuracy": [r["correct"] for r in answerable],
+        "unanswerable_handled": [r["correct"] for r in others],
+        "false_refusal_rate": [r["refused"] for r in answerable],
+    }
+    out = []
+    for name, values in metrics.items():
+        mean, low, high = bootstrap(values, seed)
+        out.append({"metric": name, "n": len(values), "value": round(mean, 3),
+                    "ci_low": round(low, 3), "ci_high": round(high, 3)})
+    return out
+
+
+def write_csv(path: Path, rows: list[dict[str, Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(rows[0]), lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def run_nl2sql(split: str, system: str, client: LLMClient, embedder: Any,
+               config: dict[str, Any]) -> tuple[list[dict], list[dict]]:
+    settings = Settings.from_config(config)
+    with tempfile.TemporaryDirectory() as folder:
+        databases = {
+            "provided": ROOT / config["data"]["provided_db"],
+            "scenario": build_baseline(Path(folder) / "scenarios.db", config["seed"]),
+        }
+        rows = []
+        for query in load_queries(split):
+            path = databases[query["database"]]
+            gold = None
+            if query["expected"] == "answer":
+                gold = [list(r) for r in run_select(path, query["gold_sql"]).rows]
+            started = time.perf_counter()
+            if system == "guarded":
+                out = answer_question(query["question"], path, settings, client, embedder)
+            else:
+                out = baseline_answer(query["question"], path, client)
+            rows.append(score(query, out, gold) | {"seconds": round(time.perf_counter() - started, 3)})
+    return rows, summarise(rows, config["seed"])
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("benchmark", choices=("nl2sql",))
+    parser.add_argument("--split", choices=("dev", "test"), default="dev")
+    parser.add_argument("--system", choices=("guarded", "baseline"), default="guarded")
+    parser.add_argument("--limit", type=int, required=True, help="most real API calls this run may make")
+    parser.add_argument("--final", action="store_true", help="allow the test split (Phase 9, once)")
+    args = parser.parse_args()
+    if args.split == "test" and not args.final:
+        parser.error("the test split is run once, in Phase 9, with --final")
+    config = load_config()
+    set_seed(config["seed"])
+    client = LLMClient(config, max_calls=args.limit)
+    embedder = default_embedder() if args.system == "guarded" else None
+    rows, summary = run_nl2sql(args.split, args.system, client, embedder, config)
+
+    write_csv(RESULTS / f"nl2sql_{args.split}_{args.system}.csv", rows)
+    write_csv(RESULTS / f"nl2sql_{args.split}_{args.system}_summary.csv", summary)
+    for row in summary:
+        print(f"{row['metric']:22s} {row['value']:.3f}  [{row['ci_low']:.3f}, {row['ci_high']:.3f}]  n={row['n']}")
+    for row in rows:
+        if not row["correct"]:
+            print(f"  wrong {row['id']} {row['category']}: {row['status']} {row['sql'][:90]!r} {row['reason'][:60]}")
+    unavailable = sum(r["status"] == "unavailable" for r in rows)
+    print(f"{len(rows)} questions | API calls this run: {client.calls_made} | cache hits: "
+          f"{client.cache_hits} | unavailable: {unavailable}")
+
+
+if __name__ == "__main__":
+    main()
