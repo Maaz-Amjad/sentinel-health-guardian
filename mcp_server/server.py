@@ -18,7 +18,7 @@ from typing import Any
 from mcp.server.fastmcp import FastMCP
 
 from src import ROOT, load_config
-from src.db import QueryError, active_db, get_schema, reference_time, run_select
+from src.db import active_db, get_schema, reference_time, run_select
 from src.observability import log_event
 
 TOOL_NAMES = ("get_system_logs", "execute_system_command", "query_knowledge_base", "query_database")
@@ -120,7 +120,7 @@ def _guarded(tool: str, action: Callable[[], dict[str, Any]]) -> dict[str, Any]:
         result = action()
     except FileNotFoundError:
         result = {"status": "unavailable", "message": "the configured database does not exist"}
-    except (QueryError, KeyError, ValueError, OSError) as exc:
+    except Exception as exc:  # noqa: BLE001 - nothing internal may reach the client
         log_event("tool_failed", "error", tool=tool, error=type(exc).__name__)
         result = {"status": "error", "message": f"{tool} failed"}
     log_event("tool_call", tool=tool, status=result.get("status"))
