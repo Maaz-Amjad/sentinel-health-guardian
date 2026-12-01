@@ -122,6 +122,32 @@ def test_high_risk_always_needs_approval(world, knowledge, approval_required_for
     assert (d.status, d.rule) == ("approval_required", "P4")
 
 
+@pytest.mark.parametrize("approval_required_for", [[], ["high"], ["low"]])
+def test_medium_risk_always_needs_approval_too(world, knowledge, approval_required_for) -> None:
+    w = world("D05")
+    config = w.config | {"policy": w.config["policy"] | {"approval_required_for": approval_required_for}}
+    d = run(w, knowledge, "restart_service", "SRV-001", "auth-error-spike", config=config)
+    assert (d.status, d.rule) == ("approval_required", "P4")
+
+
+def test_a_failed_step_changes_neither_the_telemetry_nor_the_state(world, monkeypatch) -> None:
+    """Telemetry and state are written in one transaction: all of it or none of it."""
+    w = world("D01")
+    def rows() -> tuple:
+        with closing(sqlite3.connect(w.runtime)) as con:
+            return (con.execute("SELECT count(*) FROM metrics").fetchone()[0],
+                    con.execute("SELECT count(*) FROM logs").fetchone()[0])
+
+    before = rows()
+    monkeypatch.setattr("src.simulator._save", lambda *a, **k: (_ for _ in ()).throw(OSError("disk")))
+    with pytest.raises(OSError):
+        simulator.apply("rotate_logs", "SRV-003", w.runtime)
+    assert rows() == before
+    monkeypatch.undo()
+    simulator.apply("rotate_logs", "SRV-003", w.runtime)      # and a retry behaves as if it was the first
+    assert rows()[0] == before[0] + 36
+
+
 def test_an_unrecognised_risk_label_is_treated_as_high(world, knowledge) -> None:
     w = world("D06")
     config = w.config | {"policy": w.config["policy"] | {
