@@ -54,7 +54,7 @@ src/  data.py db.py llm.py embed.py kb.py nl2sql.py sqlguard.py grounding.py
       agents.py graph.py state.py checkpoint.py chat.py postmortem.py
       evaluate.py observability.py
 mcp_server/server.py   app/api.py   web/ (Next.js)   kb/*.md   eval/   docs/
-scripts/check.py       notebooks/   tests/   Dockerfile  docker-compose.yml  config.yaml
+scripts/check.py       notebooks/   tests/   config.yaml
 ```
 
 Two sides, separated by the MCP protocol:
@@ -283,17 +283,18 @@ Local: JSON lines with timestamp, level, request ID, incident ID, event. No secr
 
 ## 13. Production and deployment
 
-- `Dockerfile`: `python:3.12-slim`, CPU torch, embedding model downloaded at build time,
-  non-root user, `HEALTHCHECK` on `/health`. `.dockerignore` keeps secrets and local files out.
-- `docker-compose.yml`: `api` and `dashboard` services; secrets from the environment.
+- No container image: the project ships no Dockerfile or compose file (decided 2026-12-01).
+- Run from the virtual environment with one `uvicorn` command. FastAPI also serves the built
+  dashboard (`web/out`), so no second service is needed. The embedding model is downloaded once
+  by a documented setup step.
 - Graceful shutdown: close the MCP session, finish the current graph step, flush logs.
 - Config in `config.yaml`; secrets only in environment variables (`env.example` lists them).
-- Pinned `requirements.txt`; a full lock file is generated for the image.
+- Pinned `requirements.txt`, plus a full lock file for reproducible installs.
 - One command, `python -m scripts.check`: tests plus secret scan.
-- README: run and deploy steps, written and committed at the end of the project. The author pushes
-  code and images.
-- Hosted demo (decide at the last gate): static Hugging Face Space with replay mode. Hugging
-  Face's documentation states that new Docker Spaces need a paid plan.
+- README: run and deploy steps, written and committed at the end of the project. The author does
+  all publishing.
+- Hosted demo (decide at the last gate): static Hugging Face Space with replay mode, which needs no
+  backend.
 
 ## 14. External references
 
@@ -318,7 +319,7 @@ Local: JSON lines with timestamp, level, request ID, incident ID, event. No secr
 | CrewAI makes extra calls | call budget in the adapter; one-call test |
 | CrewAI prompt text changes between versions and misses the cache | pinned version |
 | Synthetic data inflates results | stated limits; baselines |
-| Large image (torch) | CPU wheels; measure and report size |
+| Large install (torch) | CPU wheels; documented setup step |
 
 ## 17. Definition of Done
 

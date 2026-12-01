@@ -23,8 +23,8 @@ through one MCP gateway.
 
 ## Success
 The three deliverables of the brief (repository, post-mortem report, workflow diagram),
-an evaluation reported on a held-out test split, and a system that starts with
-`docker compose up`.
+an evaluation reported on a held-out test split, and a system that starts with one
+command from its virtual environment.
 
 ## Not goals
 Controlling real infrastructure, any medical or patient-health use, and claims of

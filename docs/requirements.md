@@ -21,7 +21,7 @@ Design details are in [tech_spec.md](tech_spec.md).
 | R12 | Post-mortem report | A simulated outage: detection, SQL used, mitigation results |
 | R13 | Workflow diagram | State transitions and agent hierarchy |
 | R14 | Evaluation | Metrics and baselines of tech_spec section 11, test split reported once |
-| R15 | Deployable | Dockerfile, compose, health and readiness, API auth and rate limit, one check command, README |
+| R15 | Production-ready run | One command starts the API and dashboard; health and readiness, API auth and rate limit, structured logs, graceful shutdown, pinned dependencies, one check command, README |
 
 ## Approved extensions
 | ID | Extension |
@@ -47,4 +47,4 @@ Design details are in [tech_spec.md](tech_spec.md).
 
 ## Out of scope
 Real command execution, real infrastructure access, medical or patient-health use cases,
-voice output.
+voice output, container images (no Dockerfile or compose; decided 2026-12-01).
