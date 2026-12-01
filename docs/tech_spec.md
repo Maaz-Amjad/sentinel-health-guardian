@@ -174,7 +174,8 @@ Consequence on the provided data: db-prod-1 is critical, so every high-risk comm
 2. Missing-table check: a question about incidents on a database without that table gets a fixed
    message naming the tables that exist. No model call.
 3. Scope pre-check: schema keyword and embedding match; clearly unrelated questions are refused
-   without a model call. Threshold tuned on dev; false refusals are measured.
+   without a model call. The threshold (0.55) is a starting value; it may be tuned on dev only, and
+   false refusals are measured.
 4. One model call returns `{answerable, sql, reason}`.
 5. Guard (`sqlguard.py`, sqlglot, SQLite dialect): one statement; SELECT only (CTEs and unions of
    selects allowed); no DML, DDL, PRAGMA, ATTACH or extension functions; tables and columns from
@@ -339,6 +340,10 @@ Local: JSON lines with timestamp, level, request ID, incident ID, event. No secr
 | CrewAI prompt text changes between versions and misses the cache | pinned version |
 | Synthetic data inflates results | stated limits; baselines |
 | Large install (torch) | CPU wheels; documented setup step |
+| MCP server takes about 25 s to start (it loads libraries and the embedding model first, to avoid a Windows import hang) | Clients allow a long initialise timeout; start it with `python -m mcp_server.server` |
+| Time-bucketing queries that apply a date function to thousands of rows on both sides of a join can exceed the 2 s limit, because date functions run through the clock guard | Known limit; such a query is refused as "could not be run" |
+| The 6 s gap between model calls adds about 18 s to a 3-call chat message | Phase 8 streams progress to the user |
+| A string literal such as 'now' is refused even inside a LIKE pattern | Known limit |
 
 ## 17. Definition of Done
 
