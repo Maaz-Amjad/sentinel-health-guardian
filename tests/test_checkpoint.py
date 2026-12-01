@@ -7,7 +7,7 @@ from typing import Annotated, TypedDict
 import pytest
 from langgraph.graph import END, START, StateGraph
 
-from src.checkpoint import TextFileCheckpointSaver
+from src.checkpoint import CheckpointError, TextFileCheckpointSaver
 
 
 class State(TypedDict, total=False):
@@ -29,6 +29,10 @@ def config(thread: str = "INC-1") -> dict:
     return {"configurable": {"thread_id": thread}}
 
 
+def path_of(folder: Path, thread: str = "INC-1") -> Path:
+    return TextFileCheckpointSaver(folder)._path(thread)
+
+
 def test_a_new_graph_object_resumes_from_the_file(tmp_path: Path) -> None:
     first = build(tmp_path)
     assert first.invoke({"steps": []}, config())["steps"] == ["one"]
@@ -44,7 +48,8 @@ def test_threads_do_not_mix(tmp_path: Path) -> None:
     graph.invoke({"steps": []}, config("INC-1"))
     assert graph.get_state(config("INC-2")).values == {}
     graph.invoke({"steps": []}, config("INC-2"))
-    assert sorted(p.name for p in tmp_path.glob("*.txt")) == ["INC-1.txt", "INC-2.txt"]
+    assert sorted(p.name for p in tmp_path.glob("*.txt")) == sorted(
+        [path_of(tmp_path, "INC-1").name, path_of(tmp_path, "INC-2").name])
 
 
 @pytest.mark.parametrize("thread", ["../../evil", "..\\..\\evil", "a/b", "x" * 500, "", "con:"])
@@ -63,11 +68,14 @@ def test_writes_are_atomic_and_leave_no_temporary_files(tmp_path: Path) -> None:
     assert [p.suffix for p in tmp_path.iterdir()] == [".txt"]
 
 
-def test_a_damaged_file_is_treated_as_no_incident(tmp_path: Path) -> None:
+def test_a_damaged_file_is_an_error_not_a_fresh_start(tmp_path: Path) -> None:
     graph = build(tmp_path)
     graph.invoke({"steps": []}, config())
-    (tmp_path / "INC-1.txt").write_text('{"thread_id": "INC-1", "namespaces": {"": {"check', encoding="utf-8")
-    assert graph.get_state(config()).values == {}
+    path_of(tmp_path).write_text('{"thread_id": "INC-1", "namespaces": {"": {"check', encoding="utf-8")
+    with pytest.raises(CheckpointError):            # it must not look like a fresh incident
+        graph.get_state(config())
+    with pytest.raises(CheckpointError):
+        graph.invoke(None, config())
 
 
 def test_history_and_deletion(tmp_path: Path) -> None:
@@ -77,4 +85,17 @@ def test_history_and_deletion(tmp_path: Path) -> None:
     history = list(graph.get_state_history(config()))
     assert len(history) >= 3 and history[0].values["steps"] == ["one", "two"]
     TextFileCheckpointSaver(tmp_path).delete_thread("INC-1")
-    assert not (tmp_path / "INC-1.txt").exists() and graph.get_state(config()).values == {}
+    assert not path_of(tmp_path).exists() and graph.get_state(config()).values == {}
+
+
+@pytest.mark.parametrize("first, second", [
+    ("INC/1", "INC_1"), ("a b", "a_b"), ("INC-1", "inc-1".upper() + "."), ("x" * 150 + "a", "x" * 150 + "b"),
+    ("", "thread"), ("con", "_con"),
+])
+def test_different_incident_ids_never_share_a_file(tmp_path: Path, first: str, second: str) -> None:
+    assert path_of(tmp_path, first) != path_of(tmp_path, second)
+    graph = build(tmp_path)
+    graph.invoke({"steps": []}, config(first))
+    assert graph.get_state(config(second)).values == {}        # the other id starts empty
+    assert graph.get_state(config(first)).values["steps"] == ["one"]
+    assert path_of(tmp_path, first) == path_of(tmp_path, first)
