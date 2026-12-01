@@ -1,11 +1,11 @@
 ---
 id: disk-full-logs
-title: Disk full because of unrotated logs
+title: Disk full because log files were not rotated
 category: disk_full_logs
 commands: [rotate_logs]
 signals:
   - {metric: disk_usage_percent, op: ">=", value: 90}
-  - {log: "space|disk|enospc|volume"}
+  - {log: "space|disk|volume"}
 ---
 
 ## Symptoms

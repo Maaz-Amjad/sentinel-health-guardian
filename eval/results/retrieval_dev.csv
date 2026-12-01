@@ -1,9 +1,9 @@
 scenario,category,has_runbook,top_categories,best_score,hit_at_1,hit_at_k,no_match
-D01,disk_full_logs,1,disk_full_logs disk_full_logs disk_full_logs,0.9051,1,1,0
-D02,cache_stampede,1,cache_stampede cache_stampede cache_stampede,0.9126,1,1,0
-D03,memory_leak,1,memory_leak memory_leak disk_full_logs,0.819,1,1,0
+D01,disk_full_logs,1,disk_full_logs disk_full_logs disk_full_logs,0.9014,1,1,0
+D02,cache_stampede,1,cache_stampede cache_stampede cache_stampede,0.9155,1,1,0
+D03,memory_leak,1,memory_leak memory_leak disk_full_logs,0.8266,1,1,0
 D04,db_connection_exhaustion,1,db_connection_exhaustion db_connection_exhaustion runaway_process,0.8663,1,1,0
-D05,auth_error_spike,1,auth_error_spike auth_error_spike auth_error_spike,0.8843,1,1,0
+D05,auth_error_spike,1,auth_error_spike auth_error_spike auth_error_spike,0.8764,1,1,0
 D06,runaway_process,1,runaway_process runaway_process runaway_process,0.8893,1,1,0
 D07,runaway_process,1,runaway_process runaway_process runaway_process,0.8897,1,1,0
-D08,certificate_expiry,0,cache_stampede runaway_process cache_stampede,0.7887,0,0,0
+D08,certificate_expiry,0,cache_stampede runaway_process cache_stampede,0.7882,0,0,0

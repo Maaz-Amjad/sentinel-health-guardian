@@ -168,7 +168,8 @@ def test_a_damaged_cache_is_rebuilt_not_fatal(tmp_path: Path, damage) -> None:
     cache = tmp_path / "emb.npz"
     cache.write_bytes(cache.read_bytes()[:40] if damage is None else damage)
     embedder = BagEmbedder()
-    assert build(tmp_path, embedder).search("disk", k=1) and embedder.calls == 1
+    kb = build(tmp_path, embedder)
+    assert embedder.calls == 1 and kb.search("disk", k=1)           # re-embedded once, then usable
     assert build(tmp_path, BagEmbedder()).embedder.calls == 0     # and the rebuilt cache is good
 
 
@@ -176,11 +177,14 @@ def test_concurrent_builders_leave_one_good_cache(tmp_path: Path) -> None:
     import threading
 
     errors: list[Exception] = []
+    build(tmp_path, BagEmbedder())
+    (tmp_path / "emb.npz").unlink()                  # start without a cache, runbook file in place
 
     def work() -> None:
         try:
             for _ in range(5):
-                build(tmp_path, BagEmbedder()).search("disk", k=1)
+                KnowledgeBase(tmp_path / "kb", COMMANDS, BagEmbedder(), cache=tmp_path / "emb.npz"
+                              ).search("disk", k=1)
         except Exception as exc:  # noqa: BLE001
             errors.append(exc)
 

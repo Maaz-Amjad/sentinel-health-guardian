@@ -245,6 +245,19 @@ for 7 of 7 dev scenarios that have one. Retrieval does **not** detect a missing 
 certificate-expiry scenario scored 0.79 against 0.82 to 0.91 for real matches), so `min_score` is
 only a floor; the Diagnostician's "unknown" answer and the command policy handle that case. The
 runbooks and the scenarios have the same author and share vocabulary, so this is an easy test.
+Phrases copied from the test scenarios were found in the runbooks during review and rephrased
+(a test checks this); fault vocabulary such as "disk", "memory" or "cache" is shared by nature, so
+the Phase 9 retrieval score will still be optimistic and is reported as such.
+
+Diagnostician checks (Python, after its one model call): the category comes from the retrieved
+passages or is `unknown`; every cited passage was retrieved; the category matches a cited
+passage; the explanation is non-empty and grounded in the evidence. Log messages are untrusted:
+they are shown as single capped lines with brackets neutralised. Only a model answer that passes
+every check is `actionable`; a rule-based suggestion, `unknown`, and a missing answer are not, so
+nothing is executed on the strength of search scores alone.
+
+The embedding cache is keyed by the model name and the passage text, is written by temporary file
+and rename, and is rebuilt (never an error) if damaged or of the wrong width.
 
 ## 10. API, chat and dashboard
 

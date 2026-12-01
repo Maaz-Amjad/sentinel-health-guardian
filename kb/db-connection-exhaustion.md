@@ -5,7 +5,7 @@ category: db_connection_exhaustion
 commands: [flush_connection_pool, restart_service]
 signals:
   - {metric: cpu_usage_percent, op: ">=", value: 80}
-  - {log: "connection|too many clients|pool"}
+  - {log: "connection|session|pool"}
 ---
 
 ## Symptoms

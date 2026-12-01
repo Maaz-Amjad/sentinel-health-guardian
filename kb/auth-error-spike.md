@@ -8,7 +8,7 @@ signals:
 ---
 
 ## Symptoms
-Users with valid sessions are rejected. Logs from the authentication service show failures to verify
+Users who are signed in with valid sessions get refused. Logs from the authentication service show failures to verify
 tokens, missing or unknown signing keys, signature errors, or rising counts of unauthorised
 responses. Error counts rise sharply while CPU and memory stay normal.
 
