@@ -228,7 +228,8 @@ class LLMClient:
         full = config or load_config()
         llm = full["llm"]
         self.seed: int = full["seed"]
-        self.provider: str = llm["provider"]
+        # SENTINEL_OFFLINE=1 forces cache only, whatever the config says (tests, demos)
+        self.provider: str = "offline" if os.environ.get("SENTINEL_OFFLINE") == "1" else llm["provider"]
         self.models: dict[str, str] = llm["models"]
         self.limits: dict[str, dict[str, int]] = llm["limits"]
         self.temperature: float = llm["temperature"]
