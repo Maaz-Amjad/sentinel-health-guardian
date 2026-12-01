@@ -172,9 +172,9 @@ def build_server(config: dict[str, Any] | None = None, root: Path = ROOT,
         if request_id and active_db(config, root).resolve() == runtime.resolve():
             seen = simulator.lookup(request_id, runtime)     # this request already ran: do not run it again
             if seen is not None:
-                if (seen["command"], seen["server"]) != (command, server_id):
+                if (seen["command"], seen["server"], seen.get("incident")) != (command, server_id, incident_id):
                     return {"status": "blocked", "rule": "P0", "risk": None, "simulated": True,
-                            "message": "this request id was already used for another action"}
+                            "message": "this request id was already used for another action or incident"}
                 return {"status": "executed", "rule": "P5", "risk": None, "simulated": True,
                         "message": "already executed; not run again", "output": seen["output"],
                         "replayed": True}
@@ -195,7 +195,7 @@ def build_server(config: dict[str, Any] | None = None, root: Path = ROOT,
                 # only the database that was checked may be changed
                 result["output"] = simulator.apply(command, server_id,
                                                    runtime if db.resolve() == runtime.resolve() else None,
-                                                   config["seed"], request_id)
+                                                   config["seed"], request_id, incident_id)
             except BaseException:
                 if decision.nonce:
                     ledger.release(decision.nonce)      # nothing ran, so the approval is not spent

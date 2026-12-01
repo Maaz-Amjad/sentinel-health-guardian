@@ -89,6 +89,9 @@ class TextFileCheckpointSaver(BaseCheckpointSaver):
             data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
             if not isinstance(data, dict) or not isinstance(data.get("namespaces", {}), dict):
                 raise ValueError("unexpected content")
+            if path.is_file() and not any(
+                    isinstance(ns, dict) and ns.get("checkpoints") for ns in data.get("namespaces", {}).values()):
+                raise ValueError("no checkpoints")      # a file is only created together with a checkpoint
         except (OSError, ValueError):
             raise CheckpointError(f"the checkpoint file of incident {thread_id!r} is damaged") from None
         data.setdefault("thread_id", thread_id)

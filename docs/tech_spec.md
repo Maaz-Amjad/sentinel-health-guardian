@@ -124,8 +124,8 @@ step that used it, for the post-mortem.
 Exactly-once execution: `execute` sends a `request_id` (`<incident>:<attempt>`). The server keeps,
 in the same transaction as the simulated effect, which request ids ran. A repeated request returns
 the first output, marked `replayed`, without a new approval and without running again, so a crash
-between the command and its checkpoint cannot run it twice. Reusing an id for a different command
-or server is blocked (P0).
+between the command and its checkpoint cannot run it twice. Reusing an id for a different command,
+server or incident is blocked (P0). A checkpoint file that holds no checkpoint is treated as damaged.
 
 Approvals: the graph always pauses before the `await_approval` node. The driver `run_incident`
 resumes at once if a decision is already recorded, and otherwise returns the paused state. Decisions
@@ -312,7 +312,8 @@ and rename, and is rebuilt (never an error) if damaged or of the wrong width.
 API key in `X-API-Key`, per-key rate limit, CORS allowlist, request size limit.
 
 Chat: one router call returns `{tool | none, arguments}`; Python validates the arguments and calls
-the tool; at most one more call writes the answer. Approval tokens are stripped from arguments.
+the tool; at most one more call writes the answer. Approval tokens and request ids are stripped
+from arguments the model chose.
 
 Dashboard: Next.js static export with two modes. Live mode calls the API with a key the user
 types. Replay mode plays recorded runs shipped as JSON, with no backend. npm packages are listed

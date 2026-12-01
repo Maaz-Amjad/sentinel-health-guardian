@@ -91,7 +91,7 @@ def _advance(con: sqlite3.Connection, scenario: Scenario, healed: bool, tick: in
 
 
 def apply(command: str, server_id: str, runtime_db: Path | None, seed: int = 42,
-          request_id: str | None = None) -> str:
+          request_id: str | None = None, incident_id: str | None = None) -> str:
     """Pretend to run `command` on `server_id` and return what a terminal would show.
 
     runtime_db is None when the database that was checked is not the runtime database:
@@ -115,7 +115,7 @@ def apply(command: str, server_id: str, runtime_db: Path | None, seed: int = 42,
             seen = state["requests"].get(request_id) if request_id else None
             if seen is not None:                       # decided inside the lock, so it cannot race
                 con.execute("ROLLBACK")
-                if (seen["command"], seen["server"]) != (command, server_id):
+                if (seen["command"], seen["server"], seen.get("incident")) != (command, server_id, incident_id):
                     raise ValueError("this request id was used for another action")
                 return seen["output"]
             if server_id == scenario.server_id and command in scenario.fix_commands \
@@ -123,7 +123,8 @@ def apply(command: str, server_id: str, runtime_db: Path | None, seed: int = 42,
                 state["applied"].append(command)
             state["tick"] += 1
             if request_id:
-                state["requests"][request_id] = {"command": command, "server": server_id, "output": output}
+                state["requests"][request_id] = {"command": command, "server": server_id,
+                                                 "incident": incident_id, "output": output}
             _advance(con, scenario, is_healed(scenario, state["applied"]), state["tick"], seed)
             _save(con, state)
             con.execute("COMMIT")
