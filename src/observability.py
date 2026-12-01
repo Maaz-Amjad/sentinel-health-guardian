@@ -19,7 +19,7 @@ _incident_id: ContextVar[str | None] = ContextVar("incident_id", default=None)
 SECRET = re.compile(
     r"AIza[0-9A-Za-z_\-]{30,}|\bAQ\.[0-9A-Za-z_\-]{30,}|lsv2_(?:pt|sk)_[0-9A-Za-z_]{20,}|\bhf_[0-9A-Za-z]{30,}"
 )
-SECRET_FIELD = re.compile(r"api_key|approver_key|secret|token$|authorization", re.IGNORECASE)
+SECRET_FIELD = re.compile(r"api[-_]?key|approver[-_]?key|secret|token$|authorization", re.IGNORECASE)
 
 
 @contextmanager
@@ -37,13 +37,15 @@ def log_context(request_id: str | None = None, incident_id: str | None = None) -
 def _clean(name: str, value: Any) -> Any:
     if SECRET_FIELD.search(name) and value:
         return "[redacted]"
-    if isinstance(value, str):
-        return SECRET.sub("[redacted]", value)
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
     if isinstance(value, dict):
-        return {k: _clean(str(k), v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
+        return {str(k): _clean(str(k), v) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
         return [_clean(name, v) for v in value]
-    return value
+    # strings, and anything else (exceptions, paths) as text so that it is redacted too
+    text = str(value).encode("utf-8", errors="replace").decode("utf-8")
+    return SECRET.sub("[redacted]", text)
 
 
 def log_event(event: str, level: str = "info", path: Path | None = None, **fields: Any) -> dict[str, Any]:
@@ -51,7 +53,7 @@ def log_event(event: str, level: str = "info", path: Path | None = None, **field
     row = {
         "ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
         "level": level,
-        "event": event,
+        "event": _clean("event", event),
         "request_id": _request_id.get(),
         "incident_id": _incident_id.get(),
         **{k: _clean(k, v) for k, v in fields.items()},
@@ -60,7 +62,7 @@ def log_event(event: str, level: str = "info", path: Path | None = None, **field
         target = path or ROOT / load_config()["observability"]["log_path"]
         target.parent.mkdir(parents=True, exist_ok=True)
         with open(target, "a", encoding="utf-8") as f:
-            f.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
-    except OSError:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except (OSError, UnicodeError, ValueError, TypeError):
         pass
     return row

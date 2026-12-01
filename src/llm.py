@@ -25,6 +25,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import httpx
+import httpx2
 from pydantic import BaseModel, ValidationError
 
 from src import ROOT, load_config
@@ -33,6 +34,8 @@ from src.observability import log_event
 QUOTA_DAY = ZoneInfo("America/Los_Angeles")   # free-tier daily quotas reset at midnight Pacific
 RETRYABLE_CODES = {429, 500, 502, 503, 504}
 REQUEST_TIMEOUT_MS = 60_000
+# google-genai uses httpx2 by default; its errors are not httpx errors
+NETWORK_ERRORS = (httpx.TransportError, httpx2.TransportError)
 
 
 class LLMUnavailable(RuntimeError):
@@ -53,8 +56,8 @@ class InvalidResponse(LLMUnavailable):
 
 @dataclass
 class Budget:
-    """Calls allowed for one incident or chat message. Cache hits count too, so a rerun from
-    cache behaves exactly like the first run."""
+    """Calls allowed for one incident or chat message. Cache hits count too, so replaying
+    cached answers spends the budget the same way as the first run."""
 
     max_calls: int
     used: int = 0
@@ -134,8 +137,12 @@ def estimate_tokens(request: Request) -> int:
 @contextmanager
 def file_lock(path: Path, timeout: float = 30.0) -> Iterator[None]:
     """Exclusive lock between processes and threads. The OS frees it if a process dies."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a+b") as handle:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle_file = open(path, "a+b")
+    except OSError:
+        raise LLMUnavailable("could not open the call log lock") from None
+    with handle_file as handle:
         deadline = time.monotonic() + timeout
         while True:
             try:
@@ -164,20 +171,34 @@ def file_lock(path: Path, timeout: float = 30.0) -> Iterator[None]:
 
 
 def _read_jsonl(path: Path) -> Iterator[dict[str, Any]]:
-    if not path.exists():
+    """Rows of a JSONL file. Lines damaged by a crash are skipped."""
+    if not path.is_file():
         return
-    with open(path, encoding="utf-8") as f:
+    with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
             try:
-                yield json.loads(line)
+                row = json.loads(line)
             except ValueError:
-                continue          # a line torn by a crash
+                continue
+            if isinstance(row, dict):
+                yield row
 
 
 def _append_jsonl(path: Path, row: dict[str, Any]) -> None:
+    """Append one row. A torn last line is closed first, so the new row stays readable."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a", encoding="utf-8") as f:
-        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    line = (json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8", errors="replace")
+    with open(path, "a+b") as f:
+        if f.seek(0, os.SEEK_END):
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b"\n":
+                line = b"\n" + line
+        f.write(line)
+
+
+def _clean_text(text: str) -> str:
+    """Replace characters that cannot be encoded (lone surrogates)."""
+    return text.encode("utf-8", errors="replace").decode("utf-8")
 
 
 def _error_code(exc: BaseException) -> int | None:
@@ -234,12 +255,19 @@ class LLMClient:
 
     # ---- cache ---------------------------------------------------------------
     def _load_cache(self) -> None:
-        for row in _read_jsonl(self.cache_path):
-            if "key" in row and "response" in row:
-                self._cache[row["key"]] = row["response"]
+        try:
+            rows: dict[str, str] = {}
+            for row in _read_jsonl(self.cache_path):
+                if isinstance(row.get("key"), str) and isinstance(row.get("response"), str):
+                    rows.setdefault(row["key"], row["response"])      # the first answer wins
+            self._cache.update(rows)
+        except OSError:
+            log_event("llm_cache_unreadable", "warning")
 
     def cache_key(self, request: Request) -> str:
-        parts = [self.provider, request.model, request.temperature, request.max_output_tokens,
+        # offline mode replays what the Gemini provider cached
+        provider = "gemini" if self.provider == "offline" else self.provider
+        parts = [provider, request.model, request.temperature, request.max_output_tokens,
                  request.seed, request.system, request.prompt,
                  request.schema.model_json_schema() if request.schema else None]
         payload = json.dumps(parts, ensure_ascii=False, sort_keys=True)
@@ -247,8 +275,14 @@ class LLMClient:
 
     # ---- limits --------------------------------------------------------------
     def _requests_of(self, model: str) -> list[tuple[datetime, int]]:
-        return [(datetime.fromisoformat(r["ts"]), r["tokens"]) for r in _read_jsonl(self.call_log_path)
-                if r.get("type") == "request" and r.get("model") == model]
+        found = []
+        for row in _read_jsonl(self.call_log_path):
+            if row.get("type") == "request" and row.get("model") == model:
+                try:
+                    found.append((datetime.fromisoformat(row["ts"]), int(row["tokens"])))
+                except (KeyError, TypeError, ValueError):
+                    continue
+        return found
 
     def calls_today(self, model: str) -> int:
         """Real calls to this model in the current quota day, from all processes."""
@@ -262,9 +296,9 @@ class LLMClient:
         if tokens > limits["tpm"]:
             raise LLMUnavailable(f"prompt is larger than the per-minute token limit of {request.model}")
         while True:
-            if self.max_calls is not None and self.calls_made >= self.max_calls:
-                raise QuotaExhausted(f"run limit of {self.max_calls} real calls reached")
             with file_lock(self.lock_path):
+                if self.max_calls is not None and self.calls_made >= self.max_calls:
+                    raise QuotaExhausted(f"run limit of {self.max_calls} real calls reached")
                 if self.calls_today(request.model) >= limits["daily_cap"]:
                     raise QuotaExhausted(f"daily cap of {limits['daily_cap']} reached for {request.model}")
                 now = self.now()
@@ -282,18 +316,24 @@ class LLMClient:
             self.sleep(wait)
 
     def _record(self, call_id: str, status: str) -> None:
-        with file_lock(self.lock_path):
-            _append_jsonl(self.call_log_path, {"type": "result", "id": call_id, "status": status})
+        """Note how a call ended. The call is already counted, so a failure here is ignored."""
+        try:
+            with file_lock(self.lock_path):
+                _append_jsonl(self.call_log_path, {"type": "result", "id": call_id, "status": status})
+        except (OSError, LLMUnavailable):
+            log_event("llm_log_unwritable", "warning")
 
     # ---- calling -------------------------------------------------------------
     def _call(self, request: Request, role: str) -> str:
         attempts = self.max_backoff_retries + 1
         for attempt in range(1, attempts + 1):
-            call_id = self._reserve(request, role)
+            try:
+                call_id = self._reserve(request, role)
+            except OSError:
+                # a call that cannot be counted is not made
+                raise LLMUnavailable("the call log cannot be used") from None
             try:
                 text = self.transport(request)
-                self._record(call_id, "ok")
-                return text
             except LLMUnavailable:
                 self._record(call_id, "unavailable")
                 raise
@@ -304,19 +344,22 @@ class LLMClient:
                 message = str(exc).lower()
                 if code == 429 and ("perday" in message or "per day" in message):
                     raise QuotaExhausted(f"Google daily quota used for {request.model}") from None
-                transient = code in RETRYABLE_CODES or isinstance(exc, httpx.TransportError)
+                transient = code in RETRYABLE_CODES or isinstance(exc, NETWORK_ERRORS)
                 if not transient or attempt == attempts:
                     log_event("llm_failed", "error", role=role, model=request.model, error=label)
                     kind = QuotaExhausted if code == 429 else LLMUnavailable
                     raise kind(f"{request.model} failed after {attempt} attempt(s): {label}") from None
                 self.sleep(2 ** attempt * (0.5 + random.random()))
+            else:
+                self._record(call_id, "ok")
+                return text
         raise AssertionError("unreachable")
 
     def generate(self, role: str, prompt: str, system: str = "",
                  schema: type[BaseModel] | None = None, budget: Budget | None = None) -> Reply:
         """Answer from cache when possible. Empty or schema-invalid answers are never cached."""
-        request = Request(self.models[role], system, prompt, schema, self.temperature,
-                          self.max_output_tokens, self.seed)
+        request = Request(self.models[role], _clean_text(system), _clean_text(prompt), schema,
+                          self.temperature, self.max_output_tokens, self.seed)
         if budget is not None:
             budget.take()
         key = self.cache_key(request)
@@ -327,7 +370,7 @@ class LLMClient:
             log_event("llm_cache_hit", role=role, model=request.model)
             return Reply(self._cache[key], True, request.model)
 
-        text = self._call(request, role)
+        text = _clean_text(self._call(request, role))
         if not text.strip():
             raise InvalidResponse("empty response")
         if schema is not None:
@@ -336,12 +379,22 @@ class LLMClient:
             except ValidationError as exc:
                 log_event("llm_invalid_response", "warning", role=role, model=request.model)
                 raise InvalidResponse(f"response does not match {schema.__name__}") from exc
-        with file_lock(self.lock_path):
-            _append_jsonl(self.cache_path, {"key": key, "model": request.model, "role": role,
-                                            "response": text})
-        self._cache[key] = text
+        text = self._store(key, text, request.model, role)
         log_event("llm_call", role=role, model=request.model)
         return Reply(text, False, request.model)
+
+    def _store(self, key: str, text: str, model: str, role: str) -> str:
+        """Cache the answer. If another process cached this request first, return its answer,
+        so one prompt never has two answers."""
+        try:
+            with file_lock(self.lock_path):
+                self._load_cache()
+                if key not in self._cache:
+                    _append_jsonl(self.cache_path,
+                                  {"key": key, "model": model, "role": role, "response": text})
+        except (OSError, LLMUnavailable):
+            log_event("llm_cache_unwritable", "warning")
+        return self._cache.setdefault(key, text)
 
     def stats(self) -> dict[str, int]:
         """For benchmark reports: real API calls against cache hits."""
