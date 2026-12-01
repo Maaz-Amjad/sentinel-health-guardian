@@ -1,6 +1,8 @@
 """src/llm.py with a fake transport and a fake clock."""
 
 import json
+import subprocess
+import sys
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -11,7 +13,7 @@ import httpx2
 import pytest
 from pydantic import BaseModel
 
-from src import load_config
+from src import ROOT, load_config
 from src.llm import (Budget, BudgetExceeded, FakeTransport, InvalidResponse, LLMClient,
                      LLMUnavailable, QuotaExhausted)
 
@@ -229,6 +231,31 @@ def test_threads_never_exceed_the_daily_cap(tmp_path: Path) -> None:
     for thread in threads:
         thread.join()
     assert len(client.transport.requests) == 5 and len(refused) == 7
+
+
+def test_two_real_processes_share_the_daily_cap(tmp_path: Path) -> None:
+    script = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from src import load_config\n"
+        "from src.llm import FakeTransport, LLMClient, QuotaExhausted\n"
+        "cfg = load_config()\n"
+        f"cfg['llm']['limits']['{MODEL}'].update(daily_cap=20, rpm=1000)\n"
+        "client = LLMClient(cfg, root=Path(sys.argv[1]), transport=FakeTransport(lambda r: 'ok'))\n"
+        "for n in range(30):\n"
+        "    try:\n"
+        "        client.generate('monitor', f'{sys.argv[2]}-{n}')\n"
+        "    except QuotaExhausted:\n"
+        "        pass\n"
+        "print(client.calls_made)\n"
+    )
+    processes = [subprocess.Popen([sys.executable, "-c", script, str(tmp_path), name], cwd=ROOT,
+                                  stdout=subprocess.PIPE, text=True) for name in ("a", "b")]
+    made = [int(p.communicate(timeout=120)[0].strip()) for p in processes]
+    assert sum(made) == 20 and all(p.returncode == 0 for p in processes)
+    assert make(tmp_path, []).calls_made == 0
+    log = (tmp_path / "artifacts" / "llm_calls.jsonl").read_text(encoding="utf-8")
+    assert log.count('"type": "request"') == 20
 
 
 def test_offline_mode_answers_from_the_gemini_cache(tmp_path: Path) -> None:

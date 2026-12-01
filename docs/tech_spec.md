@@ -215,6 +215,9 @@ Degradation when the cap is reached or the API fails: cached answer if present; 
 uses a template summary, Diagnostician reports the top retrieved runbook labelled "rule-based",
 no command is executed and the incident escalates, and NL2SQL says it is unavailable.
 
+Only usable answers are cached: an empty or schema-invalid answer is asked again on a rerun
+(decided 2026-12-01).
+
 Every benchmark run reports API calls and cache hits.
 
 ## 9. Knowledge base and retrieval

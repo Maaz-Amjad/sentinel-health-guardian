@@ -1,0 +1,137 @@
+"""Agent code may not reach data or commands except through the MCP protocol.
+
+The check follows project imports, including indirect ones, by reading the source.
+"""
+
+import ast
+from pathlib import Path
+
+import pytest
+
+from src import ROOT
+
+# Every module under src/, app/ and mcp_server/ belongs to exactly one group.
+SERVER_SIDE = {"src.data", "src.db", "src.nl2sql", "src.sqlguard", "src.kb", "src.embed",
+               "src.policy", "src.simulator"}                       # plus all of mcp_server
+AGENT_SIDE = {"src.graph", "src.chat", "src.postmortem", "src.agents", "src.monitor",
+              "src.diagnose", "src.remediate", "src.state", "src.checkpoint", "app.api"}
+SHARED = {"src", "src.llm", "src.observability", "app"}             # agent code may import these
+FORBIDDEN_EXTERNAL = {"sqlite3"}
+
+
+def module_file(root: Path, name: str) -> Path | None:
+    base = root.joinpath(*name.split("."))
+    for candidate in (base.with_suffix(".py"), base / "__init__.py"):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def imports_of(root: Path, name: str) -> set[str]:
+    """Names imported by a module. Imports the check cannot resolve are reported as '?'."""
+    path = module_file(root, name)
+    found: set[str] = set()
+    package = name.split(".") if path.name == "__init__.py" else name.split(".")[:-1]
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Import):
+            found.update(a.name for a in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            base = package[: len(package) - node.level + 1] if node.level else []
+            module = ".".join(base + ([node.module] if node.module else []))
+            found.add(module)
+            found.update(f"{module}.{a.name}" for a in node.names
+                         if module_file(root, f"{module}.{a.name}"))
+        elif isinstance(node, ast.Call):
+            called = getattr(node.func, "attr", getattr(node.func, "id", ""))
+            if called in ("import_module", "__import__"):
+                first = node.args[0] if node.args else None
+                constant = isinstance(first, ast.Constant) and isinstance(first.value, str)
+                found.add(first.value if constant else "?")
+    return found
+
+
+def violations(root: Path, start: str) -> list[str]:
+    """Import chains from `start` that reach something agent code may not use."""
+    bad: list[str] = []
+    seen: set[str] = set()
+    queue = [(start, [start])]
+    while queue:
+        name, chain = queue.pop()
+        for imported in sorted(imports_of(root, name)):
+            path = " -> ".join([*chain, imported])
+            if (imported in SERVER_SIDE or imported.split(".")[0] == "mcp_server"
+                    or imported.split(".")[0] in FORBIDDEN_EXTERNAL or imported == "?"):
+                bad.append(path)
+            elif module_file(root, imported) and imported not in seen:
+                seen.add(imported)
+                queue.append((imported, [*chain, imported]))
+    return bad
+
+
+def project_modules(root: Path) -> set[str]:
+    names = set()
+    for folder in ("src", "app", "mcp_server"):
+        for path in (root / folder).rglob("*.py"):
+            parts = path.relative_to(root).with_suffix("").parts
+            names.add(".".join(parts[:-1] if parts[-1] == "__init__" else parts))
+    return names
+
+
+def test_every_module_is_classified() -> None:
+    unknown = {m for m in project_modules(ROOT)
+               if m not in SERVER_SIDE | AGENT_SIDE | SHARED and m.split(".")[0] != "mcp_server"}
+    assert not unknown, f"classify these modules: {sorted(unknown)}"
+    assert not AGENT_SIDE & (SERVER_SIDE | SHARED)
+
+
+@pytest.mark.parametrize("module", sorted(m for m in AGENT_SIDE | SHARED if module_file(ROOT, m)))
+def test_agent_side_cannot_reach_data_or_commands(module: str) -> None:
+    assert violations(ROOT, module) == []
+
+
+def write(root: Path, files: dict[str, str]) -> Path:
+    for name, text in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text, encoding="utf-8")
+    return root
+
+
+@pytest.mark.parametrize("line", [
+    "import src.db",
+    "from src import db",
+    "from src.db import run_select",
+    "from . import db",
+    "from .db import run_select",
+    "from src import simulator",
+    "import sqlite3",
+    "from sqlite3 import connect",
+    "from mcp_server.server import build_server",
+    "import importlib\nimportlib.import_module('src.db')",
+    "import importlib\nname = 'src.db'\nimportlib.import_module(name)",
+    "def f():\n    __import__('sqlite3')",
+])
+def test_the_check_catches(tmp_path: Path, line: str) -> None:
+    root = write(tmp_path, {
+        "src/__init__.py": "", "src/db.py": "", "src/simulator.py": "",
+        "mcp_server/__init__.py": "", "mcp_server/server.py": "",
+        "src/graph.py": line + "\n",
+    })
+    assert violations(root, "src.graph")
+
+
+def test_the_check_follows_indirect_imports(tmp_path: Path) -> None:
+    root = write(tmp_path, {
+        "src/__init__.py": "", "src/db.py": "",
+        "src/graph.py": "from src import monitor\n",
+        "src/monitor.py": "from src import helper\n",
+        "src/helper.py": "from src.db import run_select\n",
+    })
+    assert violations(root, "src.graph") == ["src.graph -> src.monitor -> src.helper -> src.db"]
+
+
+def test_the_check_allows_clean_code(tmp_path: Path) -> None:
+    root = write(tmp_path, {
+        "src/__init__.py": "", "src/llm.py": "import json\n",
+        "src/graph.py": "from mcp import ClientSession\nfrom src.llm import LLMClient\n",
+    })
+    assert violations(root, "src.graph") == []

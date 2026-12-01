@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from src import llm, observability
+from src import llm
 
 
 @pytest.fixture(autouse=True)
@@ -14,9 +14,5 @@ def no_real_model(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 
     monkeypatch.setattr(llm, "gemini_transport", refuse)
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    real_log_event = observability.log_event
-
-    def log_to_tmp(event: str, level: str = "info", path: Path | None = None, **fields):
-        return real_log_event(event, level, path or tmp_path / "events.jsonl", **fields)
-
-    monkeypatch.setattr(llm, "log_event", log_to_tmp)
+    # every default-path log line, here and in subprocesses, goes to the test's folder
+    monkeypatch.setenv("SENTINEL_LOG_PATH", str(tmp_path / "events.jsonl"))

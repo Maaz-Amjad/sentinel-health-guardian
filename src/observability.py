@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import uuid
 from collections.abc import Iterator
@@ -59,7 +60,8 @@ def log_event(event: str, level: str = "info", path: Path | None = None, **field
         **{k: _clean(k, v) for k, v in fields.items()},
     }
     try:
-        target = path or ROOT / load_config()["observability"]["log_path"]
+        override = os.environ.get("SENTINEL_LOG_PATH")
+        target = path or Path(override or ROOT / load_config()["observability"]["log_path"])
         target.parent.mkdir(parents=True, exist_ok=True)
         with open(target, "a", encoding="utf-8") as f:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")

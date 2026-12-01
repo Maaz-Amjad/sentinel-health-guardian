@@ -1,0 +1,177 @@
+"""MCP server with exactly four tools, over stdio.
+
+Every tool returns a dict with a "status". A tool that finds nothing says so; it never fills
+gaps, and it never raises to the client. query_database, query_knowledge_base and
+execute_system_command are filled in by later phases; until then they refuse.
+
+Run: python -m mcp_server.server [--source provided|scenario]
+"""
+
+from __future__ import annotations
+
+import argparse
+from collections.abc import Callable
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from mcp.server.fastmcp import FastMCP
+
+from src import ROOT, load_config
+from src.db import QueryError, active_db, get_schema, reference_time, run_select
+from src.observability import log_event
+
+TOOL_NAMES = ("get_system_logs", "execute_system_command", "query_knowledge_base", "query_database")
+LOG_LEVELS = ("INFO", "WARN", "ERROR")
+MAX_LOG_ROWS = 200
+MAX_SINCE_MINUTES = 7 * 24 * 60
+MAX_AGGREGATE_ROWS = 5000
+
+
+class _Queries:
+    """Runs SELECTs and remembers them, so reports can show the SQL that was used."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.log: list[dict[str, Any]] = []
+
+    def __call__(self, sql: str, params: tuple = (), max_rows: int = MAX_LOG_ROWS) -> list[dict]:
+        self.log.append({"sql": sql, "params": list(params)})
+        result = run_select(self.path, sql, params, max_rows=max_rows)
+        return [dict(zip(result.columns, row)) for row in result.rows]
+
+
+def system_logs(config: dict[str, Any], root: Path, server_id: str | None, level: str | None,
+                since_minutes: int, limit: int) -> dict[str, Any]:
+    """Log rows, error counts per time window, level counts and current server metrics."""
+    path = active_db(config, root)
+    query = _Queries(path)
+    servers = query("SELECT server_id, hostname, region, status, cpu_usage_percent, "
+                    "memory_usage_percent FROM servers ORDER BY server_id")
+    known = [s["server_id"] for s in servers]
+    if server_id is not None and server_id not in known:
+        return {"status": "not_found", "message": f"unknown server_id; known: {', '.join(known)}"}
+    level = level.upper() if level else None
+    if level is not None and level not in LOG_LEVELS:
+        return {"status": "invalid", "message": f"level must be one of {', '.join(LOG_LEVELS)}"}
+    since_minutes = max(1, min(since_minutes, MAX_SINCE_MINUTES))
+    limit = max(1, min(limit, MAX_LOG_ROWS))
+
+    if "metrics" in get_schema(path):
+        for server in servers:
+            disk = query("SELECT disk_usage_percent FROM metrics WHERE server_id = ? "
+                         "ORDER BY timestamp DESC LIMIT 1", (server["server_id"],))
+            server["disk_usage_percent"] = disk[0]["disk_usage_percent"] if disk else None
+
+    now = reference_time(path)
+    if now is None:
+        return {"status": "no_data", "message": "the database has no log or metric rows",
+                "servers": servers, "logs": [], "queries": query.log}
+    since = str(datetime.fromisoformat(now) - timedelta(minutes=since_minutes))
+    window = int(config["monitor"]["window_minutes"])
+
+    where, params = "timestamp >= ?", [since]
+    if server_id:
+        where, params = where + " AND server_id = ?", params + [server_id]
+    level_counts = query(
+        f"SELECT server_id, log_level, count(*) AS count FROM logs WHERE {where} "
+        "GROUP BY server_id, log_level ORDER BY server_id, log_level",
+        tuple(params), MAX_AGGREGATE_ROWS)
+    if level:
+        where, params = where + " AND log_level = ?", params + [level]
+    rows = query(
+        f"SELECT server_id, timestamp, log_level, service_name, message FROM logs WHERE {where} "
+        "ORDER BY timestamp DESC LIMIT ?", (*params, limit), limit)
+
+    # Window 0 is the newest. Windows with no logs are absent here.
+    error_windows = query(
+        "SELECT server_id, CAST((julianday(?) - julianday(timestamp)) * 1440 / ? AS INTEGER) "
+        "AS windows_ago, sum(log_level = 'ERROR') AS errors, count(*) AS total FROM logs "
+        + ("WHERE server_id = ? " if server_id else "")
+        + "GROUP BY server_id, windows_ago ORDER BY server_id, windows_ago",
+        (now, window, server_id) if server_id else (now, window), MAX_AGGREGATE_ROWS)
+    oldest = query("SELECT min(timestamp) AS oldest FROM logs")[0]["oldest"]
+    history = 0 if oldest is None else int(
+        (datetime.fromisoformat(now) - datetime.fromisoformat(oldest)).total_seconds() // (window * 60)) + 1
+
+    result = {
+        "status": "ok",
+        "reference_time": now,
+        "since": since,
+        "servers": [s for s in servers if server_id in (None, s["server_id"])],
+        "all_servers": servers,
+        "logs": rows,
+        "level_counts": level_counts,
+        "window_minutes": window,
+        "history_windows": history,
+        "error_windows": error_windows,
+        "queries": query.log,
+    }
+    if not rows:
+        result["status"] = "no_data"
+        result["message"] = (f"no log rows match server={server_id or 'any'}, level={level or 'any'} "
+                             f"in the last {since_minutes} minutes before {now}")
+    return result
+
+
+def _guarded(tool: str, action: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+    """Run a tool body; log it; turn failures into a status without internal details."""
+    try:
+        result = action()
+    except FileNotFoundError:
+        result = {"status": "unavailable", "message": "the configured database does not exist"}
+    except (QueryError, KeyError, ValueError, OSError) as exc:
+        log_event("tool_failed", "error", tool=tool, error=type(exc).__name__)
+        result = {"status": "error", "message": f"{tool} failed"}
+    log_event("tool_call", tool=tool, status=result.get("status"))
+    return result
+
+
+def build_server(config: dict[str, Any] | None = None, root: Path = ROOT) -> FastMCP:
+    config = config or load_config()
+    server = FastMCP("sentinel", log_level="WARNING")
+
+    @server.tool()
+    def get_system_logs(server_id: str | None = None, level: str | None = None,
+                        since_minutes: int = 60, limit: int = 50) -> dict[str, Any]:
+        """Recent log rows, error counts per time window and current server metrics.
+        Times are relative to the newest row in the database."""
+        return _guarded("get_system_logs",
+                        lambda: system_logs(config, root, server_id, level, since_minutes, limit))
+
+    @server.tool()
+    def execute_system_command(command: str, server_id: str, incident_id: str, runbook_id: str,
+                               approval_token: str | None = None) -> dict[str, Any]:
+        """Run a simulated remediation command, subject to the command policy."""
+        return _guarded("execute_system_command", lambda: {
+            "status": "blocked", "rule": "unavailable", "simulated": True,
+            "message": "command execution is not built yet; nothing was run"})
+
+    @server.tool()
+    def query_knowledge_base(query: str, k: int = 3) -> dict[str, Any]:
+        """Search the runbooks."""
+        return _guarded("query_knowledge_base", lambda: {
+            "status": "unavailable", "passages": [], "message": "the knowledge base is not built yet"})
+
+    @server.tool()
+    def query_database(nl_query: str) -> dict[str, Any]:
+        """Answer a question about the telemetry database."""
+        return _guarded("query_database", lambda: {
+            "status": "unavailable", "sql": None, "columns": [], "rows": [], "llm_calls": 0,
+            "answer": "Natural-language database questions are not built yet."})
+
+    return server
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source", choices=("provided", "scenario"), help="override data.source")
+    args = parser.parse_args()
+    config = load_config()
+    if args.source:
+        config["data"]["source"] = args.source
+    build_server(config).run("stdio")
+
+
+if __name__ == "__main__":
+    main()
