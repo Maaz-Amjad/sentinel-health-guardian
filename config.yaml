@@ -8,8 +8,9 @@ data:
   runtime_db: artifacts/runtime.db
 
 llm:
-  provider: gemini
+  provider: gemini            # gemini | offline (cache only, no network)
   temperature: 0
+  max_output_tokens: 2048     # includes any thinking tokens
   cache_path: artifacts/llm_cache.jsonl
   call_log_path: artifacts/llm_calls.jsonl
   max_backoff_retries: 3
