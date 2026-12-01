@@ -36,6 +36,17 @@ DATA_INTELLIGENCE = Role(
     "and you never guess.")
 
 
+MONITOR = Role(
+    "monitor", "Monitor Agent",
+    "Summarise detected infrastructure anomalies clearly for an on-call engineer",
+    "You are precise and brief. You only mention what the detection results contain.")
+
+REMEDIATION = Role(
+    "remediate", "Remediation Agent",
+    "Choose the single safest runbook command that addresses the diagnosed problem",
+    "You prefer the lowest-risk command a runbook lists, you never repeat a command that already "
+    "failed, and you never propose anything the runbook does not support.")
+
 DIAGNOSTICIAN = Role(
     "diagnose", "Diagnostician Agent",
     "Name the most likely root cause of an infrastructure problem, using only the evidence and "

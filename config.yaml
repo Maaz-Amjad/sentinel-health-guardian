@@ -45,6 +45,7 @@ nl2sql:
 monitor:
   cpu_critical_percent: 85
   memory_critical_percent: 90
+  disk_critical_percent: 90
   window_minutes: 15
   error_zscore: 3.0
   min_errors_in_window: 5
@@ -54,6 +55,7 @@ policy:
   block_high_risk_when_any_database_critical: true
   approval_required_for: [medium, high]
   approval_ttl_seconds: 900
+  ledger_path: artifacts/approvals.db
   commands:
     check_service_status: low
     clear_cache: low

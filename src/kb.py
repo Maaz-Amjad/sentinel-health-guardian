@@ -221,6 +221,7 @@ class KnowledgeBase:
         top = np.argsort(-score, kind="stable")[: max(1, k)]
         return [{"id": self.passages[i].id, "runbook": self.passages[i].runbook,
                  "title": self.passages[i].title, "category": self.passages[i].category,
+                 "commands": list(self.by_id[self.passages[i].runbook].commands),
                  "section": self.passages[i].section,
                  "text": self.passages[i].text, "score": round(float(score[i]), 4),
                  "dense": round(float(dense[i]), 4), "bm25": round(float(lexical[i]), 4)}

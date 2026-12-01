@@ -1,8 +1,7 @@
 """MCP server with exactly four tools, over stdio.
 
 Every tool returns a dict with a "status". A tool that finds nothing says so; it never fills
-gaps, and it never raises to the client. execute_system_command is filled in by a later phase;
-until then it refuses.
+gaps, and it never raises to the client. A failure inside execute_system_command is a block.
 
 Run: python -m mcp_server.server [--source provided|scenario]
 """
@@ -164,13 +163,39 @@ def build_server(config: dict[str, Any] | None = None, root: Path = ROOT,
         return _guarded("get_system_logs",
                         lambda: system_logs(config, root, server_id, level, since_minutes, limit))
 
+    def run_command(command: str, server_id: str, incident_id: str, runbook_id: str,
+                    approval_token: str | None) -> dict[str, Any]:
+        from src import kb as knowledge
+        from src import policy, simulator
+
+        try:
+            if "kb" not in shared:
+                shared["kb"] = kb or knowledge.build(config, root, embedder)
+            runbooks = shared["kb"]
+        except Exception:  # noqa: BLE001 - without runbooks the policy still runs, and blocks P3
+            runbooks = None
+        db = active_db(config, root)
+        decision = policy.decide(command, server_id, incident_id, runbook_id, approval_token, config,
+                                 db, runbooks, policy.UsedTokens(root / config["policy"]["ledger_path"]))
+        result = {"status": decision.status, "rule": decision.rule, "risk": decision.risk,
+                  "message": decision.message, "simulated": True}
+        if decision.status == "executed":
+            result["output"] = simulator.apply(command, server_id, root / config["data"]["runtime_db"],
+                                               config["seed"])
+        return result
+
     @server.tool()
-    def execute_system_command(command: str, server_id: str, incident_id: str, runbook_id: str,
-                               approval_token: str | None = None) -> dict[str, Any]:
-        """Run a simulated remediation command, subject to the command policy."""
-        return _guarded("execute_system_command", lambda: {
-            "status": "blocked", "rule": "unavailable", "simulated": True,
-            "message": "command execution is not built yet; nothing was run"})
+    async def execute_system_command(command: str, server_id: str, incident_id: str, runbook_id: str,
+                                     approval_token: str | None = None) -> dict[str, Any]:
+        """Run a simulated remediation command, subject to the command policy. Nothing is run
+        for real. Returns executed, blocked (with the rule) or approval_required."""
+        result = await anyio.to_thread.run_sync(
+            _guarded, "execute_system_command",
+            lambda: run_command(command, server_id, incident_id, runbook_id, approval_token))
+        if result.get("status") == "error":     # a failure never counts as permission
+            result = {"status": "blocked", "rule": "P0", "risk": None, "simulated": True,
+                      "message": "the command could not be checked; nothing was run"}
+        return result
 
     def search_runbooks(query: str, k: int) -> dict[str, Any]:
         from src import kb as knowledge

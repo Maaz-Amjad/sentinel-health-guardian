@@ -255,7 +255,24 @@ def build_runtime(scenario_id: str, baseline: Path, runtime: Path, seed: int = 4
     with closing(sqlite3.connect(runtime)) as con:
         inject_fault(con, scenario, seed)
         con.commit()
+    marker_path(runtime).write_text(scenario_id, encoding="utf-8")   # only the id, no answer
     return runtime
+
+
+def marker_path(runtime: Path) -> Path:
+    return runtime.with_suffix(".scenario")
+
+
+def current_scenario(runtime: Path) -> Scenario | None:
+    """The scenario a runtime database was built from, or None (for example the provided data)."""
+    try:
+        return load_scenarios().get(marker_path(runtime).read_text(encoding="utf-8").strip())
+    except OSError:
+        return None
+
+
+# public names for the simulator
+add_log, sync_servers, fault_metrics = _add_log, _sync_servers, _fault_metrics
 
 
 def content_hash(path: Path) -> str:
