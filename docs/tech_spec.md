@@ -31,8 +31,11 @@ no log for the database server.
 | Database | Use | Access |
 |---|---|---|
 | `system_telemetry.db` (provided) | Questions on the real data; the live "db-prod-1 is critical" guardrail case | `mode=ro`, never written |
-| `artifacts/scenarios.db` (synthetic, seed 42) | Outage simulation, post-mortem, evaluation | Built by `src/data.py`, read-only afterwards |
-| `artifacts/runtime.db` | Copy of one scenario that the simulator changes; used approval tokens | Writable by the MCP server only |
+| `artifacts/scenarios.db` (synthetic, seed 42) | Healthy baseline fleet with past incidents; NL2SQL evaluation | Built by `src/data.py`, read-only afterwards |
+| `artifacts/runtime.db` | The baseline plus one scenario's fault, which the simulator changes; used approval tokens | Writable by the MCP server only |
+
+Scenario definitions and their answers are in `eval/scenarios.csv` (8 dev, 16 test), read only on
+the server side and never copied into a database. Dev and test scenarios use different log wording.
 
 Scenario database: the two provided tables with the same columns, plus
 `metrics(server_id, timestamp, cpu_usage_percent, memory_usage_percent, disk_usage_percent)` and
