@@ -109,11 +109,29 @@ def write(root: Path, files: dict[str, str]) -> Path:
     "import importlib\nimportlib.import_module('src.db')",
     "import importlib\nname = 'src.db'\nimportlib.import_module(name)",
     "def f():\n    __import__('sqlite3')",
+    "from importlib import import_module as load\nload('src.db')",
+    "import importlib\nimportlib.import_module('.db', 'src')",
+    "import importlib.util\nimportlib.util.spec_from_file_location('x', 'src/db.py')",
+    "import runpy\nrunpy.run_module('src.db')",
+    "exec('import src.db')",
+    "eval('1')",
+    "import sys\nsys.modules['src.db']",
+    "from sys import modules",
+    "import _sqlite3",
+    "import subprocess\nsubprocess.run(['x'])",
+    "import os\nos.system('x')",
+    "import os\nos.popen('x')",
+    "import os\nos.spawnl(0, 'x')",
+    "from os import system",
+    "open('system_telemetry.db', 'rb')",
+    "from src.sub import mod",
+    "import src.sub.mod",
 ])
 def test_the_check_catches(tmp_path: Path, line: str) -> None:
     root = write(tmp_path, {
         "src/__init__.py": "", "src/db.py": "", "src/simulator.py": "",
         "mcp_server/__init__.py": "", "mcp_server/server.py": "",
+        "src/sub/__init__.py": "from src import db\n", "src/sub/mod.py": "",
         "src/graph.py": line + "\n",
     })
     assert violations(root, "src.graph")
