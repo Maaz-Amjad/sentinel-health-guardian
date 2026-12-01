@@ -78,6 +78,16 @@ def test_a_damaged_file_is_an_error_not_a_fresh_start(tmp_path: Path) -> None:
         graph.invoke(None, config())
 
 
+@pytest.mark.parametrize("content", ["{}", '{"thread_id": "INC-1"}', '{"namespaces": {"": {}}}',
+                                     '{"namespaces": {"": {"checkpoints": {}, "blobs": {}, "writes": {"x": {}}}}}'])
+def test_a_file_with_no_checkpoints_is_damaged_not_a_new_incident(tmp_path: Path, content: str) -> None:
+    graph = build(tmp_path)
+    path_of(tmp_path).parent.mkdir(parents=True, exist_ok=True)
+    path_of(tmp_path).write_text(content, encoding="utf-8")
+    with pytest.raises(CheckpointError):
+        graph.get_state(config())
+
+
 def test_history_and_deletion(tmp_path: Path) -> None:
     graph = build(tmp_path)
     graph.invoke({"steps": []}, config())

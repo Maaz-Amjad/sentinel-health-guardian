@@ -18,12 +18,12 @@ def secret(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def call(w, knowledge, name: str, server: str, runbook: str, token: str | None = None,
-         request_id: str | None = None) -> dict:
+         request_id: str | None = None, incident: str = "INC-1") -> dict:
     async def go() -> Any:
         server_ = build_server(w.config, w.root, kb=knowledge)
         async with create_connected_server_and_client_session(server_._mcp_server) as session:
             return await session.call_tool("execute_system_command", {
-                "command": name, "server_id": server, "incident_id": "INC-1", "runbook_id": runbook,
+                "command": name, "server_id": server, "incident_id": incident, "runbook_id": runbook,
                 "approval_token": token, "request_id": request_id})
 
     response = asyncio.run(go())
@@ -54,6 +54,16 @@ def test_a_request_id_cannot_be_reused_for_another_action(world, knowledge) -> N
     assert other["status"] == "blocked" and other["rule"] == "P0" and metrics(w) == rows
     elsewhere = call(w, knowledge, "clear_cache", "SRV-003", "", request_id="INC-1:1")
     assert elsewhere["status"] == "blocked" and metrics(w) == rows
+
+
+def test_a_replay_is_only_honoured_for_the_incident_that_made_the_request(world, knowledge) -> None:
+    w = world("D05")
+    call(w, knowledge, "clear_cache", "SRV-001", "", request_id="INC-1:1", incident="INC-1")
+    rows = metrics(w)
+    other = call(w, knowledge, "clear_cache", "SRV-001", "nonexistent", request_id="INC-1:1",
+                 incident="OTHER-9")
+    assert other["status"] == "blocked" and other["rule"] == "P0" and not other.get("replayed")
+    assert "output" not in other and metrics(w) == rows
 
 
 def test_requests_without_an_id_are_not_deduplicated(world, knowledge) -> None:
