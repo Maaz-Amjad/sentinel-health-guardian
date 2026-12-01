@@ -258,6 +258,32 @@ def test_two_real_processes_share_the_daily_cap(tmp_path: Path) -> None:
     assert log.count('"type": "request"') == 20
 
 
+def test_calls_are_spaced_out_across_processes(tmp_path: Path) -> None:
+    cfg = config(min_interval_seconds=6)
+    clock = Clock()
+    make(tmp_path, ["a"], clock, cfg).generate("monitor", "1")
+    other = make(tmp_path, ["b", "c"], clock, cfg)     # same call log
+    other.generate("monitor", "2")
+    other.generate("monitor", "3")
+    assert clock.sleeps == pytest.approx([6, 6])
+    other.generate("monitor", "3")                     # cache hits never wait
+    clock.time += timedelta(seconds=30)
+    assert len(clock.sleeps) == 2
+
+
+def test_retries_also_wait_between_calls(tmp_path: Path) -> None:
+    clock = Clock()
+    client = make(tmp_path, [APIError(429), "ok"], clock, config(min_interval_seconds=60))
+    client.generate("monitor", "p")
+    requests = [datetime.fromisoformat(r["ts"]) for r in log_rows(client, "request")]
+    assert (requests[1] - requests[0]).total_seconds() >= 60
+
+
+def test_configured_pace_stays_well_under_googles_limit() -> None:
+    for model, limits in load_config()["llm"]["limits"].items():
+        assert 60 / limits["min_interval_seconds"] <= 0.7 * limits["rpm"], model
+
+
 def test_offline_mode_answers_from_the_gemini_cache(tmp_path: Path) -> None:
     make(tmp_path, ["answer"]).generate("monitor", "p")
     cfg = config()
