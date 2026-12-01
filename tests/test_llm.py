@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import httpx2
 import pytest
 from pydantic import BaseModel
 
@@ -228,3 +229,100 @@ def test_threads_never_exceed_the_daily_cap(tmp_path: Path) -> None:
     for thread in threads:
         thread.join()
     assert len(client.transport.requests) == 5 and len(refused) == 7
+
+
+def test_offline_mode_answers_from_the_gemini_cache(tmp_path: Path) -> None:
+    make(tmp_path, ["answer"]).generate("monitor", "p")
+    cfg = config()
+    cfg["llm"]["provider"] = "offline"
+    assert LLMClient(cfg, root=tmp_path).generate("monitor", "p").text == "answer"
+
+
+@pytest.mark.parametrize("error", [httpx2.ConnectError("down"), httpx2.ReadTimeout("slow")])
+def test_the_sdk_network_errors_are_retried(tmp_path: Path, error: Exception) -> None:
+    client = make(tmp_path, [error, "ok"])
+    assert client.generate("monitor", "p").text == "ok"
+
+
+def test_backoff_delay_doubles(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("src.llm.random.random", lambda: 0.5)
+    clock = Clock()
+    make(tmp_path, [APIError(503)] * 3 + ["ok"], clock).generate("monitor", "p")
+    assert clock.sleeps == [2.0, 4.0, 8.0]
+
+
+def test_error_text_never_reaches_the_event_log(tmp_path: Path) -> None:
+    client = make(tmp_path, [APIError(403, "key SECRET-VALUE-123 rejected")])
+    with pytest.raises(LLMUnavailable):
+        client.generate("monitor", "p")
+    events = (tmp_path / "events.jsonl").read_text(encoding="utf-8")
+    assert "llm_failed" in events and "SECRET-VALUE-123" not in events
+
+
+def test_unwritable_call_log_refuses_the_call(tmp_path: Path) -> None:
+    (tmp_path / "artifacts").write_text("a file where the folder should be", encoding="utf-8")
+    client = make(tmp_path, ["ok"])
+    with pytest.raises(LLMUnavailable):
+        client.generate("monitor", "p")
+    assert client.transport.requests == []             # cannot count it, so do not make it
+
+
+def test_unwritable_cache_still_returns_the_answer(tmp_path: Path) -> None:
+    client = make(tmp_path, ["ok"])
+    client.cache_path.mkdir(parents=True)
+    assert client.generate("monitor", "p").text == "ok"
+
+
+def test_damaged_files_do_not_crash(tmp_path: Path) -> None:
+    client = make(tmp_path, ["ok"])
+    client.cache_path.parent.mkdir(parents=True)
+    client.cache_path.write_bytes(b'{"key": "k", "response": "caf\xc3')
+    client.call_log_path.write_bytes(b'5\n{"type": "request", "model": "' + MODEL.encode() + b'"}\n[1]\n')
+    assert make(tmp_path, ["ok"]).generate("monitor", "p").text == "ok"
+
+
+def test_lone_surrogates_do_not_crash(tmp_path: Path) -> None:
+    client = make(tmp_path, ["answer \ud800"])
+    assert client.generate("monitor", "p \ud800", system="s \udfff").text.startswith("answer")
+
+
+def test_torn_line_does_not_hide_the_next_call(tmp_path: Path) -> None:
+    cfg = config(daily_cap=1)
+    client = make(tmp_path, ["a", "b"], cfg=cfg)
+    for path in (client.call_log_path, client.cache_path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"type": "requ', encoding="utf-8")
+    client.generate("monitor", "1")
+    assert client.calls_today(MODEL) == 1
+    with pytest.raises(QuotaExhausted):
+        client.generate("monitor", "2")
+    assert make(tmp_path, [], cfg=cfg).generate("monitor", "1").cached
+
+
+def test_run_limit_holds_across_threads(tmp_path: Path) -> None:
+    client = make(tmp_path, lambda request: "ok", cfg=config(rpm=100), max_calls=1)
+
+    def call(number: int) -> None:
+        try:
+            client.generate("monitor", f"p{number}")
+        except QuotaExhausted:
+            pass
+
+    threads = [threading.Thread(target=call, args=(n,)) for n in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(client.transport.requests) == 1
+
+
+def test_first_cached_answer_wins(tmp_path: Path) -> None:
+    other = make(tmp_path, ["first"])
+
+    def slow(request) -> str:
+        other.generate("monitor", "p")                 # another process answers meanwhile
+        return "second"
+
+    client = make(tmp_path, slow)
+    assert client.generate("monitor", "p").text == "first"
+    assert make(tmp_path, []).generate("monitor", "p").text == "first"
