@@ -39,25 +39,40 @@ def candidate_files(root: Path) -> list[str]:
     return sorted({name for name in out.split("\0") if name})
 
 
+def versions(root: Path, name: str) -> list[str]:
+    """The file's text on disk and in the git index (what a commit would take)."""
+    texts = []
+    path = root / name
+    if path.is_file() and path.stat().st_size <= MAX_BYTES:
+        texts.append(path.read_text(encoding="utf-8", errors="replace"))
+    staged = subprocess.run(["git", "show", f":{name}"], cwd=root, capture_output=True)
+    if staged.returncode == 0 and len(staged.stdout) <= MAX_BYTES:
+        texts.append(staged.stdout.decode("utf-8", errors="replace"))
+    return texts
+
+
 def scan(root: Path) -> list[str]:
     """Findings as 'file:line: kind'."""
-    findings = []
+    findings: set[str] = set()
     for name in candidate_files(root):
-        path = root / name
-        if path.name == ".env" or (path.name.startswith(".env.")):
-            findings.append(f"{name}: environment file must not be committed")
+        file_name = Path(name).name
+        if file_name == ".env" or file_name.startswith(".env."):
+            findings.add(f"{name}: environment file must not be committed")
             continue
-        if not path.is_file() or path.stat().st_size > MAX_BYTES:
-            continue
-        for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
-            findings += [f"{name}:{number}: {kind}" for kind, p in PATTERNS.items() if p.search(line)]
-    return findings
+        for text in versions(root, name):
+            for number, line in enumerate(text.splitlines(), 1):
+                findings.update(f"{name}:{number}: {kind}" for kind, p in PATTERNS.items() if p.search(line))
+    return sorted(findings)
 
 
-def main() -> int:
+def run_tests(root: Path) -> int:
+    return subprocess.run([sys.executable, "-m", "pytest", "-q"], cwd=root).returncode
+
+
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scan-only", action="store_true")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     findings = scan(ROOT)
     for finding in findings:
         print(finding)
@@ -66,7 +81,7 @@ def main() -> int:
         return 1
     if args.scan_only:
         return 0
-    return subprocess.run([sys.executable, "-m", "pytest", "-q"], cwd=ROOT).returncode
+    return run_tests(ROOT)
 
 
 if __name__ == "__main__":

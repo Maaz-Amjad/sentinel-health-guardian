@@ -18,6 +18,9 @@ from src import ROOT, load_config
 
 ALLOWED_ACTIONS = {sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION,
                    sqlite3.SQLITE_RECURSIVE}
+# Largest string or blob a query may build. The progress handler cannot interrupt a single
+# function call, so this bounds how long and how big one call can get.
+MAX_VALUE_BYTES = 1_000_000
 
 
 class QueryError(Exception):
@@ -51,17 +54,21 @@ def run_select(path: Path, sql: str, params: Sequence[Any] = (), max_rows: int =
     """Run one read statement and return at most max_rows rows."""
     with closing(connect_ro(path)) as con:
         deadline = time.monotonic() + timeout_seconds
+        con.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_VALUE_BYTES)
         con.set_authorizer(_authorize)
         con.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
+        too_slow = f"query exceeded {timeout_seconds} s"
         try:
             cursor = con.execute(sql, params)
             if cursor.description is None:
                 raise QueryError("statement returns no rows; only SELECT is allowed")
             rows = cursor.fetchmany(max_rows + 1)
-        except (sqlite3.Error, sqlite3.Warning) as exc:
+        except (sqlite3.Error, sqlite3.Warning, ValueError, MemoryError, OverflowError) as exc:
             if time.monotonic() > deadline:
-                raise QueryError(f"query exceeded {timeout_seconds} s") from exc
+                raise QueryError(too_slow) from exc
             raise QueryError(str(exc)) from exc
+        if time.monotonic() > deadline:
+            raise QueryError(too_slow)
         columns = [d[0] for d in cursor.description]
         return Result(columns, rows[:max_rows], len(rows) > max_rows)
 
@@ -79,8 +86,10 @@ def get_schema(path: Path) -> dict[str, list[tuple[str, str]]]:
 
 
 def reference_time(path: Path) -> str | None:
-    """Newest log timestamp: "now" for relative questions. None if there are no logs."""
-    return run_select(path, "SELECT max(timestamp) FROM logs").rows[0][0]
+    """Newest log or metric timestamp: "now" for relative questions. None if both are empty."""
+    tables = [t for t in ("logs", "metrics") if t in get_schema(path)]
+    newest = [run_select(path, f"SELECT max(timestamp) FROM {t}").rows[0][0] for t in tables]
+    return max((value for value in newest if value), default=None)
 
 
 def active_db(config: dict[str, Any] | None = None, root: Path = ROOT) -> Path:
