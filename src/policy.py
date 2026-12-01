@@ -179,7 +179,8 @@ def _decide(command: str, server_id: str, incident_id: str, runbook_id: str, tok
             return Decision("blocked", "P3", risk, "no runbook supports this high-risk command here")
 
     nonce = None
-    if risk == "high" or risk in policy["approval_required_for"]:     # high always needs approval
+    # medium and high always need approval; the config can only add more (low)
+    if risk in ("medium", "high") or risk in policy["approval_required_for"]:
         nonce = approval.verify(token, incident_id, command, server_id)
         if nonce is None:
             return Decision("approval_required", "P4", risk, "a human must approve this command")

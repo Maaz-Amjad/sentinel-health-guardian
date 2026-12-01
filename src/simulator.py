@@ -27,13 +27,14 @@ LOCK_TIMEOUT_SECONDS = 10
 
 
 def _load(con: sqlite3.Connection) -> dict:
-    con.execute("CREATE TABLE IF NOT EXISTS sim_state (key TEXT PRIMARY KEY, value TEXT)")
-    row = dict(con.execute("SELECT key, value FROM sim_state").fetchall())
+    """The state, from the attached state file (schema `sim`)."""
+    con.execute("CREATE TABLE IF NOT EXISTS sim.sim_state (key TEXT PRIMARY KEY, value TEXT)")
+    row = dict(con.execute("SELECT key, value FROM sim.sim_state").fetchall())
     return {"applied": json.loads(row.get("applied", "[]")), "tick": int(row.get("tick", 0))}
 
 
 def _save(con: sqlite3.Connection, state: dict) -> None:
-    con.executemany("INSERT OR REPLACE INTO sim_state VALUES (?, ?)",
+    con.executemany("INSERT OR REPLACE INTO sim.sim_state VALUES (?, ?)",
                     [("applied", json.dumps(state["applied"])), ("tick", str(state["tick"]))])
 
 
@@ -87,23 +88,21 @@ def apply(command: str, server_id: str, runtime_db: Path | None, seed: int = 42)
     scenario = current_scenario(runtime_db)
     if scenario is None:
         return output
-    # One writer at a time: the state file is locked for the whole step, so two applies cannot
-    # interleave their ticks.
-    with closing(sqlite3.connect(state_path(runtime_db), timeout=LOCK_TIMEOUT_SECONDS,
-                                 isolation_level=None)) as state_con:
-        state_con.execute("BEGIN IMMEDIATE")
+    # One transaction across both files: the telemetry and the state are written together or not at
+    # all, and BEGIN IMMEDIATE lets one apply at a time through, so ticks cannot interleave.
+    with closing(sqlite3.connect(runtime_db, timeout=LOCK_TIMEOUT_SECONDS, isolation_level=None)) as con:
+        con.execute("ATTACH DATABASE ? AS sim", (str(state_path(runtime_db)),))
+        con.execute("BEGIN IMMEDIATE")
         try:
-            state = _load(state_con)
+            state = _load(con)
             if server_id == scenario.server_id and command in scenario.fix_commands \
                     and command not in state["applied"]:
                 state["applied"].append(command)
             state["tick"] += 1
-            with closing(sqlite3.connect(runtime_db, timeout=LOCK_TIMEOUT_SECONDS)) as con:
-                _advance(con, scenario, is_healed(scenario, state["applied"]), state["tick"], seed)
-                con.commit()
-            _save(state_con, state)
-            state_con.execute("COMMIT")
+            _advance(con, scenario, is_healed(scenario, state["applied"]), state["tick"], seed)
+            _save(con, state)
+            con.execute("COMMIT")
         except BaseException:
-            state_con.execute("ROLLBACK")
+            con.execute("ROLLBACK")
             raise
     return output
