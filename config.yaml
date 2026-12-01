@@ -20,8 +20,8 @@ llm:
     nl2sql: gemini-3.5-flash-lite
     router: gemini-3.5-flash-lite
     answer: gemini-3.5-flash-lite
-  # PROVISIONAL (2026-12-01): unofficial third-party reports, not confirmed by Google's docs.
-  # Replace with the values shown at https://aistudio.google.com/rate-limit before any live call.
+  # Free tier, read from this project's AI Studio rate-limit page on 2026-12-01.
+  # rpm/tpm/rpd are Google's limits; daily_cap is our own lower stop.
   limits:
     gemini-3.5-flash-lite: {rpm: 15, tpm: 250000, rpd: 500, daily_cap: 400}
     gemini-3.8-flash: {rpm: 5, tpm: 250000, rpd: 20, daily_cap: 15}

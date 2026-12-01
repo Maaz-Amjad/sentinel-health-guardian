@@ -2,12 +2,16 @@
 
 ## 0. Open questions
 
-| # | Question | Default used until answered |
+| # | Question | Status |
 |---|---|---|
-| Q1 | What free-tier limits does AI Studio show for this project? | The provisional values of section 8; no live model call until confirmed |
-| Q2 | "Critical database load": block only on the target's load, or also when any database server is critical? | Target **or** any database server (stricter) |
-| Q3 | The brief names an `incidents` table that the data pack does not contain. Is another data pack expected? | Report it as missing; add `incidents` only to the synthetic scenario database |
-| Q4 | May `system_telemetry.db` (course material) be published in the public repository? | Not committed |
+| Q3 | The brief names an `incidents` table that the data pack does not contain. Is another data pack expected? | Open with the instructor. Until then: report it as missing; `incidents` exists only in the synthetic scenario database |
+
+Decided at the first gate (2026-12-01):
+- Q1 free-tier limits: read from the project's AI Studio page, section 8.
+- Q2 critical database load: a high-risk command is blocked when the target **or any database
+  server** is critical.
+- Q4: `system_telemetry.db` is not committed to the public repository.
+- The `investigate` step and the 8-call incident budget are part of the design.
 
 ## 1. Data pack (verified 2026-12-01)
 
@@ -178,14 +182,18 @@ Consequence on the provided data: db-prod-1 is critical, so every high-risk comm
 
 ## 8. Models, quota and cost
 
-Fetched 2026-12-01. Google's rate-limit page no longer prints per-model free-tier numbers for the
-text models; it refers to AI Studio (`https://aistudio.google.com/rate-limit`, sign-in needed).
-The values below for the two models are **provisional**, from third-party reports.
+Read on 2026-12-01 from the project's AI Studio rate-limit page (free tier). Google's public
+documentation no longer prints these numbers, so re-check that page if calls start failing.
 
-| Model | Status (official models page) | RPM | TPM | RPD | Our daily cap |
-|---|---|---|---|---|---|
-| `gemini-3.5-flash-lite` | stable | 15 | 250,000 (assumed) | 500 | 400 |
-| `gemini-3.8-flash` | stable | 5 | 250,000 | 20 | 15 |
+| Model | RPM | TPM | RPD | Used here |
+|---|---|---|---|---|
+| `gemini-3.5-flash-lite` | 15 | 250,000 | 500 | all roles; our daily cap 400 |
+| `gemini-3.8-flash` | 5 | 250,000 | 20 | configured, unused; our daily cap 15 |
+| `gemini-3.1-flash-lite` | 15 | 250,000 | 500 | no |
+| `gemini-3.6-flash`, `gemini-3-flash`, `gemini-2.5-flash` | 5 | 250,000 | 20 | no |
+| `gemini-2.5-flash-lite` | 10 | 250,000 | 20 | no |
+| Gemma 4 (26B, 31B) | 30 | 16,000 | 14,400 | no: token limit too small for schema prompts |
+| Pro models | 0 | 0 | 0 | not available on the free tier |
 
 Choice: Flash-Lite for every role, because only it has enough daily quota for development and
 evaluation. Flash is not used unless dev results show Flash-Lite is the limit for diagnosis, and
@@ -282,7 +290,8 @@ Local: JSON lines with timestamp, level, request ID, incident ID, event. No secr
 - Config in `config.yaml`; secrets only in environment variables (`env.example` lists them).
 - Pinned `requirements.txt`; a full lock file is generated for the image.
 - One command, `python -m scripts.check`: tests plus secret scan.
-- README: run and deploy steps. The author pushes code and images.
+- README: run and deploy steps, written and committed at the end of the project. The author pushes
+  code and images.
 - Hosted demo (decide at the last gate): static Hugging Face Space with replay mode. Hugging
   Face's documentation states that new Docker Spaces need a paid plan.
 
@@ -305,7 +314,7 @@ Local: JSON lines with timestamp, level, request ID, incident ID, event. No secr
 
 | Risk | Mitigation |
 |---|---|
-| Real limits are lower than provisional | Confirm Q1 first; caps in config; cache |
+| Google changes the limits | caps in config; cache; graceful degradation |
 | CrewAI makes extra calls | call budget in the adapter; one-call test |
 | CrewAI prompt text changes between versions and misses the cache | pinned version |
 | Synthetic data inflates results | stated limits; baselines |
