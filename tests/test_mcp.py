@@ -16,6 +16,7 @@ from mcp_server.server import TOOL_NAMES, build_server
 from src import ROOT, load_config
 from src.data import REFERENCE_TIME, build_baseline, build_runtime, stamp
 from src.db import run_select
+from src.llm import FakeTransport, LLMClient
 
 PROVIDED = ROOT / "system_telemetry.db"
 
@@ -59,7 +60,7 @@ def test_exactly_four_tools_over_stdio() -> None:
         async with stdio_client(params) as (read, write):
             async with ClientSession(read, write) as session:
                 await session.initialize()
-                answer = await session.call_tool("query_database", {"nl_query": "anything"})
+                answer = await session.call_tool("query_knowledge_base", {"query": "anything"})
                 assert answer.structuredContent["status"] == "unavailable"
                 return [t.name for t in (await session.list_tools()).tools]
 
@@ -150,9 +151,23 @@ def test_missing_data_is_said_not_invented() -> None:
      {"command": "system_reboot", "server_id": "SRV-002", "incident_id": "i", "runbook_id": "r",
       "approval_token": "anything"}, "blocked"),
     ("query_knowledge_base", {"query": "disk full"}, "unavailable"),
-    ("query_database", {"nl_query": "how many servers?"}, "unavailable"),
 ])
 def test_unbuilt_tools_refuse(scenario_root: Path, tool: str, arguments: dict, status: str) -> None:
     out = result(scenario_root, tool, arguments)
     assert out["status"] == status
     assert not out.get("rows") and not out.get("passages")
+
+
+def test_query_database_through_the_gateway(scenario_root: Path, tmp_path: Path) -> None:
+    """Runs the real CrewAI role in a worker thread, with a fake model."""
+    reply = '{"answerable": true, "sql": "SELECT count(*) AS n FROM servers", "reason": ""}'
+    client = LLMClient(config(), root=tmp_path, transport=FakeTransport([reply]))
+
+    async def run() -> Any:
+        server = build_server(config(), scenario_root, client=client, embedder=None)
+        async with create_connected_server_and_client_session(server._mcp_server) as session:
+            return await session.call_tool("query_database", {"nl_query": "How many servers are there?"})
+
+    out = asyncio.run(run()).structuredContent
+    assert out["status"] == "ok" and out["rows"] == [[6]] and out["llm_calls"] == 1
+    assert out["sql"] == "SELECT count(*) AS n FROM servers"

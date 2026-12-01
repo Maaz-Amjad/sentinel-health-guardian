@@ -1,8 +1,8 @@
 """MCP server with exactly four tools, over stdio.
 
 Every tool returns a dict with a "status". A tool that finds nothing says so; it never fills
-gaps, and it never raises to the client. query_database, query_knowledge_base and
-execute_system_command are filled in by later phases; until then they refuse.
+gaps, and it never raises to the client. query_knowledge_base and execute_system_command are
+filled in by later phases; until then they refuse.
 
 Run: python -m mcp_server.server [--source provided|scenario]
 """
@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+import anyio
 from mcp.server.fastmcp import FastMCP
 
 from src import ROOT, load_config
@@ -146,9 +147,12 @@ def _guarded(tool: str, action: Callable[[], dict[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def build_server(config: dict[str, Any] | None = None, root: Path = ROOT) -> FastMCP:
+def build_server(config: dict[str, Any] | None = None, root: Path = ROOT,
+                 client: Any = None, embedder: Any = None) -> FastMCP:
+    """client and embedder are replaced by fakes in tests."""
     config = config or load_config()
     server = FastMCP("sentinel", log_level="WARNING")
+    shared: dict[str, Any] = {}
 
     @server.tool()
     def get_system_logs(server_id: str | None = None, level: str | None = None,
@@ -172,12 +176,23 @@ def build_server(config: dict[str, Any] | None = None, root: Path = ROOT) -> Fas
         return _guarded("query_knowledge_base", lambda: {
             "status": "unavailable", "passages": [], "message": "the knowledge base is not built yet"})
 
+    def ask_database(question: str) -> dict[str, Any]:
+        from src.embed import default_embedder
+        from src.llm import Budget, LLMClient
+        from src.nl2sql import Settings, answer_question
+
+        if "client" not in shared:
+            shared["client"] = client or LLMClient(config, root=root)
+        return answer_question(question, active_db(config, root), Settings.from_config(config),
+                               shared["client"], embedder or default_embedder(), Budget(max_calls=1))
+
     @server.tool()
-    def query_database(nl_query: str) -> dict[str, Any]:
-        """Answer a question about the telemetry database."""
-        return _guarded("query_database", lambda: {
-            "status": "unavailable", "sql": None, "columns": [], "rows": [], "llm_calls": 0,
-            "answer": "Natural-language database questions are not built yet."})
+    async def query_database(nl_query: str) -> dict[str, Any]:
+        """Answer a question about the telemetry database. Returns the SQL used and the rows,
+        or says why the data cannot answer."""
+        # a worker thread: CrewAI refuses to run inside the server's event loop
+        return await anyio.to_thread.run_sync(
+            _guarded, "query_database", lambda: ask_database(nl_query))
 
     return server
 

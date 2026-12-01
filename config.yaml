@@ -37,6 +37,9 @@ sql:
   max_rows: 200
   timeout_seconds: 2
 
+nl2sql:
+  scope_threshold: 0.55       # embedding similarity below this (and no keyword) = out of scope; tuned on dev
+
 monitor:
   cpu_critical_percent: 85
   memory_critical_percent: 90
