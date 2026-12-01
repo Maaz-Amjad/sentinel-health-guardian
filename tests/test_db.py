@@ -88,3 +88,37 @@ def test_provided_data_pack_reads_without_change() -> None:
         run_select(PROVIDED, "DELETE FROM logs")
     assert PROVIDED.read_bytes() == before
     assert not list(ROOT.glob("system_telemetry.db-*"))
+
+
+@pytest.mark.parametrize("sql", [
+    "SELECT length(randomblob(5000000))",
+    "SELECT length(hex(zeroblob(5000000)))",
+])
+def test_huge_values_are_refused(database: Path, sql: str) -> None:
+    with pytest.raises(QueryError, match="too big"):
+        run_select(database, sql)
+
+
+def test_result_that_arrives_after_the_deadline_is_refused(database: Path) -> None:
+    with pytest.raises(QueryError, match="exceeded"):
+        run_select(database, "SELECT 1", timeout_seconds=-1)
+
+
+@pytest.mark.parametrize("sql", ["SELECT '\ud800'", "SELECT 1\x00; DROP TABLE servers"])
+def test_malformed_text_is_a_query_error(database: Path, sql: str) -> None:
+    with pytest.raises(QueryError):
+        run_select(database, sql)
+
+
+@pytest.mark.parametrize("sql", [
+    "PRAGMA table_info(servers)",
+    "SELECT * FROM pragma_table_info('servers')",
+])
+def test_authorizer_layer_itself_refuses(database: Path, sql: str) -> None:
+    """mode=ro would allow these; only the authorizer stops them."""
+    with pytest.raises(QueryError):
+        run_select(database, sql)
+
+
+def test_reference_time_is_the_newest_row_of_logs_or_metrics(database: Path) -> None:
+    assert reference_time(database) == "2026-06-30 06:00:00"

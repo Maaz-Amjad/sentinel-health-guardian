@@ -98,3 +98,26 @@ def test_runtime_holds_no_ground_truth(baseline: Path, tmp_path: Path) -> None:
     assert tables == {"servers", "logs", "metrics", "incidents"}
     assert rows(path, "SELECT count(*) FROM incidents WHERE started_at >= ?",
                 (stamp(REFERENCE_TIME - timedelta(hours=12)),))[0][0] == 0
+
+
+@pytest.mark.parametrize("scenario_id", sorted(SCENARIOS))
+def test_each_fault_shows_its_metric(scenario_id: str, baseline: Path, tmp_path: Path) -> None:
+    scenario = SCENARIOS[scenario_id]
+    path = build_runtime(scenario_id, baseline, tmp_path / "runtime.db")
+    cpu, mem, disk = rows(
+        path, "SELECT cpu_usage_percent, memory_usage_percent, disk_usage_percent FROM metrics "
+              "WHERE server_id=? ORDER BY timestamp DESC LIMIT 1", (scenario.server_id,))[0]
+    moderate = scenario.severity == "moderate"
+    expected = {
+        "db_connection_exhaustion": cpu >= CPU_LIMIT,
+        "memory_leak": mem >= MEM_LIMIT,
+        "disk_full_logs": disk >= 90,
+        "runaway_process": 75 <= cpu < CPU_LIMIT if moderate else cpu >= CPU_LIMIT,
+        "cache_stampede": cpu >= CPU_LIMIT,
+        "auth_error_spike": 60 <= cpu < CPU_LIMIT,
+        "certificate_expiry": cpu < 60 and disk < 90,
+        "network_packet_loss": cpu < 60 and disk < 90,
+    }
+    assert expected[scenario.category]
+    if scenario.database_load:
+        assert database_critical(path)
