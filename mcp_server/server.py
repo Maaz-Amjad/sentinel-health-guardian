@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +26,16 @@ LOG_LEVELS = ("INFO", "WARN", "ERROR")
 MAX_LOG_ROWS = 200
 MAX_SINCE_MINUTES = 7 * 24 * 60
 MAX_AGGREGATE_ROWS = 5000
+# A log timestamp ('YYYY-MM-DD HH:MM:SS[.ffffff]') as whole microseconds. julianday() would
+# round, and put rows on the wrong side of a window boundary.
+MICROSECONDS = ("CAST(strftime('%s', substr(timestamp, 1, 19)) AS INTEGER) * 1000000 "
+                "+ CAST(substr(substr(timestamp, 21) || '000000', 1, 6) AS INTEGER)")
+
+
+def _microseconds(stamp: str) -> int:
+    """The same number as MICROSECONDS, computed in Python."""
+    moment = datetime.fromisoformat(stamp).replace(tzinfo=timezone.utc)
+    return (moment - datetime(1970, 1, 1, tzinfo=timezone.utc)) // timedelta(microseconds=1)
 
 
 class _Queries:
@@ -83,16 +93,24 @@ def system_logs(config: dict[str, Any], root: Path, server_id: str | None, level
         f"SELECT server_id, timestamp, log_level, service_name, message FROM logs WHERE {where} "
         "ORDER BY timestamp DESC LIMIT ?", (*params, limit), limit)
 
-    # Window 0 is the newest. Windows with no logs are absent here.
+    # Window k holds rows aged k up to (not including) k+1 windows; window 0 is the newest.
+    # Whole microseconds keep the boundaries exact. Windows with no logs are absent here.
+    scope, scope_params = ("WHERE server_id = ? ", (server_id,)) if server_id else ("", ())
     error_windows = query(
-        "SELECT server_id, CAST((julianday(?) - julianday(timestamp)) * 1440 / ? AS INTEGER) "
-        "AS windows_ago, sum(log_level = 'ERROR') AS errors, count(*) AS total FROM logs "
-        + ("WHERE server_id = ? " if server_id else "")
-        + "GROUP BY server_id, windows_ago ORDER BY server_id, windows_ago",
-        (now, window, server_id) if server_id else (now, window), MAX_AGGREGATE_ROWS)
-    oldest = query("SELECT min(timestamp) AS oldest FROM logs")[0]["oldest"]
-    history = 0 if oldest is None else int(
-        (datetime.fromisoformat(now) - datetime.fromisoformat(oldest)).total_seconds() // (window * 60)) + 1
+        f"SELECT server_id, (? - ({MICROSECONDS})) / ? AS windows_ago, "
+        "sum(log_level = 'ERROR') AS errors, count(*) AS total FROM logs "
+        f"{scope}GROUP BY server_id, windows_ago ORDER BY server_id, windows_ago",
+        (_microseconds(now), window * 60 * 1_000_000, *scope_params), MAX_AGGREGATE_ROWS)
+
+    # How far back each server's logs go, in windows. 0 means it has none: no baseline.
+    oldest = {r["server_id"]: r["oldest"] for r in query(
+        f"SELECT server_id, min(timestamp) AS oldest FROM logs {scope}GROUP BY server_id",
+        scope_params)}
+    history_by_server = {
+        s: 0 if s not in oldest else
+        (datetime.fromisoformat(now) - datetime.fromisoformat(oldest[s])) // timedelta(minutes=window) + 1
+        for s in ([server_id] if server_id else known)
+    }
 
     result = {
         "status": "ok",
@@ -103,7 +121,8 @@ def system_logs(config: dict[str, Any], root: Path, server_id: str | None, level
         "logs": rows,
         "level_counts": level_counts,
         "window_minutes": window,
-        "history_windows": history,
+        "history_windows": max(history_by_server.values(), default=0),
+        "history_by_server": history_by_server,
         "error_windows": error_windows,
         "queries": query.log,
     }

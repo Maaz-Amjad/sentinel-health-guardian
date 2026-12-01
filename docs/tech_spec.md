@@ -68,7 +68,9 @@ Two sides, separated by the MCP protocol:
 
 A test follows the project imports of every agent-side module, including indirect ones, and fails
 if it reaches `db`, `data`, `sqlite3`, `nl2sql`, `sqlguard`, `kb`, `embed`, `policy`, `simulator`
-or `mcp_server`. `monitor.py`, `diagnose.py` and `remediate.py` are agent-side: they work only on
+or `mcp_server`. It also fails on `subprocess` and `os` command calls, on dynamic imports and
+`exec`/`eval`, and on naming a database file. It is a static check that stops mistakes and
+shortcuts; it cannot stop code written to hide from it. `monitor.py`, `diagnose.py` and `remediate.py` are agent-side: they work only on
 tool results passed to them. `agents.py` (role definitions) imports nothing server-side, so
 `nl2sql` may import it.
 

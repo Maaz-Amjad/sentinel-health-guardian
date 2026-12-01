@@ -46,7 +46,10 @@ def expected_windows(path: Path, server: str | None = None) -> dict[tuple[str, i
     """Window k holds rows aged k*15 min up to, not including, (k+1)*15 min."""
     with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as con:
         rows = con.execute("SELECT server_id, timestamp, log_level FROM logs").fetchall()
-    now = max(datetime.fromisoformat(t) for _, t, _ in rows)
+        stamps = [t for _, t, _ in rows]
+        if con.execute("SELECT 1 FROM sqlite_master WHERE name='metrics'").fetchone():
+            stamps += [t for (t,) in con.execute("SELECT timestamp FROM metrics")]
+    now = max(map(datetime.fromisoformat, stamps))     # spec: newest row of logs or metrics
     total, errors = Counter(), Counter()
     for server_id, stamp, level in rows:
         if server in (None, server_id):

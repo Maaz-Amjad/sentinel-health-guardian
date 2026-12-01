@@ -16,7 +16,11 @@ SERVER_SIDE = {"src.data", "src.db", "src.nl2sql", "src.sqlguard", "src.kb", "sr
 AGENT_SIDE = {"src.graph", "src.chat", "src.postmortem", "src.agents", "src.monitor",
               "src.diagnose", "src.remediate", "src.state", "src.checkpoint", "app.api"}
 SHARED = {"src", "src.llm", "src.observability", "app"}             # agent code may import these
-FORBIDDEN_EXTERNAL = {"sqlite3"}
+FORBIDDEN_EXTERNAL = {"sqlite3", "_sqlite3",          # data
+                      "subprocess",                    # commands
+                      "importlib", "runpy"}            # ways around this check
+FORBIDDEN_CALLS = {"exec", "eval", "__import__"}
+OS_COMMANDS = ("system", "popen", "exec", "spawn", "startfile", "posix_spawn")
 
 
 def module_file(root: Path, name: str) -> Path | None:
@@ -27,8 +31,28 @@ def module_file(root: Path, name: str) -> Path | None:
     return None
 
 
+def banned_uses(tree: ast.AST) -> set[str]:
+    """Things agent code may not do, whatever it imports."""
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in FORBIDDEN_CALLS:
+            found.add(f"call {node.func.id}()")
+        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            if node.value.id == "os" and node.attr.startswith(OS_COMMANDS):
+                found.add(f"use os.{node.attr}")
+            if node.value.id == "sys" and node.attr == "modules":
+                found.add("use sys.modules")
+        elif isinstance(node, ast.ImportFrom) and node.module in ("os", "sys"):
+            found.update(f"import {node.module}.{a.name}" for a in node.names
+                         if a.name == "modules" or a.name.startswith(OS_COMMANDS))
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if node.value.endswith(".db") or "system_telemetry" in node.value and "\n" not in node.value:
+                found.add(f"name a database file '{node.value}'")
+    return found
+
+
 def imports_of(root: Path, name: str) -> set[str]:
-    """Names imported by a module. Imports the check cannot resolve are reported as '?'."""
+    """Names imported by a module, including the parent packages Python runs first."""
     path = module_file(root, name)
     found: set[str] = set()
     package = name.split(".") if path.name == "__init__.py" else name.split(".")[:-1]
@@ -41,26 +65,27 @@ def imports_of(root: Path, name: str) -> set[str]:
             found.add(module)
             found.update(f"{module}.{a.name}" for a in node.names
                          if module_file(root, f"{module}.{a.name}"))
-        elif isinstance(node, ast.Call):
-            called = getattr(node.func, "attr", getattr(node.func, "id", ""))
-            if called in ("import_module", "__import__"):
-                first = node.args[0] if node.args else None
-                constant = isinstance(first, ast.Constant) and isinstance(first.value, str)
-                found.add(first.value if constant else "?")
+    for module in list(found):
+        parts = module.split(".")
+        found.update(".".join(parts[:i]) for i in range(1, len(parts))
+                     if module_file(root, ".".join(parts[:i])))
     return found
 
 
 def violations(root: Path, start: str) -> list[str]:
-    """Import chains from `start` that reach something agent code may not use."""
+    """Chains from `start` to something agent code may not use. A static check: it stops
+    mistakes and ordinary shortcuts, not code written to hide from it."""
     bad: list[str] = []
-    seen: set[str] = set()
+    seen: set[str] = {start}
     queue = [(start, [start])]
     while queue:
         name, chain = queue.pop()
+        tree = ast.parse(module_file(root, name).read_text(encoding="utf-8"))
+        bad += [" -> ".join([*chain, use]) for use in sorted(banned_uses(tree))]
         for imported in sorted(imports_of(root, name)):
             path = " -> ".join([*chain, imported])
             if (imported in SERVER_SIDE or imported.split(".")[0] == "mcp_server"
-                    or imported.split(".")[0] in FORBIDDEN_EXTERNAL or imported == "?"):
+                    or imported.split(".")[0] in FORBIDDEN_EXTERNAL):
                 bad.append(path)
             elif module_file(root, imported) and imported not in seen:
                 seen.add(imported)
