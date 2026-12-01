@@ -31,15 +31,17 @@ Run rotate_logs.
 class BagEmbedder:
     """Words hashed into 64 buckets: similar words, similar vectors. Counts the calls."""
 
-    def __init__(self) -> None:
-        self.calls = 0
+    def __init__(self, dim: int = 64, model_name: str | None = None) -> None:
+        self.calls, self.dim = 0, dim
+        if model_name:
+            self.model_name = model_name
 
     def encode(self, texts):
         self.calls += 1
-        out = np.zeros((len(texts), 64))
+        out = np.zeros((len(texts), self.dim))
         for row, text in enumerate(texts):
             for word in re.findall(r"[a-z]+", text.lower()):
-                out[row, sum(map(ord, word)) % 64] += 1
+                out[row, sum(map(ord, word)) % self.dim] += 1
         norms = np.linalg.norm(out, axis=1, keepdims=True)
         return out / np.where(norms == 0, 1, norms)
 
@@ -138,3 +140,80 @@ def test_dev_scenarios_find_their_runbook_with_the_real_embedder() -> None:
         pytest.skip("embedding model not downloaded")
     rows = [r for r in run_retrieval("dev", load_config(), knowledge) if r["has_runbook"]]
     assert len(rows) == 7 and sum(r["hit_at_k"] for r in rows) / len(rows) >= 0.9
+
+
+def build(tmp_path: Path, embedder: BagEmbedder) -> KnowledgeBase:
+    folder = tmp_path / "kb"
+    folder.mkdir(exist_ok=True)
+    (folder / "demo.md").write_text(GOOD, encoding="utf-8")
+    return KnowledgeBase(folder, COMMANDS, embedder, cache=tmp_path / "emb.npz")
+
+
+def test_a_different_model_does_not_reuse_the_cache(tmp_path: Path) -> None:
+    build(tmp_path, BagEmbedder(model_name="model-a"))
+    other = BagEmbedder(model_name="model-b")
+    build(tmp_path, other)
+    assert other.calls == 1
+
+
+def test_a_cache_of_the_wrong_width_is_rebuilt(tmp_path: Path) -> None:
+    build(tmp_path, BagEmbedder(dim=8))
+    kb = build(tmp_path, BagEmbedder(dim=64))              # no model name: only the width differs
+    assert kb.search("the disk is full", k=2)[0]["id"] == "demo#symptoms"
+
+
+@pytest.mark.parametrize("damage", [b"", b"not a zip file at all", None])
+def test_a_damaged_cache_is_rebuilt_not_fatal(tmp_path: Path, damage) -> None:
+    build(tmp_path, BagEmbedder())
+    cache = tmp_path / "emb.npz"
+    cache.write_bytes(cache.read_bytes()[:40] if damage is None else damage)
+    embedder = BagEmbedder()
+    assert build(tmp_path, embedder).search("disk", k=1) and embedder.calls == 1
+    assert build(tmp_path, BagEmbedder()).embedder.calls == 0     # and the rebuilt cache is good
+
+
+def test_concurrent_builders_leave_one_good_cache(tmp_path: Path) -> None:
+    import threading
+
+    errors: list[Exception] = []
+
+    def work() -> None:
+        try:
+            for _ in range(5):
+                build(tmp_path, BagEmbedder()).search("disk", k=1)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=work) for _ in range(6)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert errors == [] and [p.name for p in tmp_path.iterdir() if p.is_file()] == ["emb.npz"]
+    assert build(tmp_path, BagEmbedder()).embedder.calls == 0
+
+
+@pytest.mark.parametrize("text, message", [
+    (GOOD.replace("id: demo", "id: [1, 2]"), "id"),
+    (GOOD.replace("id: demo", "id: 7"), "id"),
+    (GOOD.replace("commands: [rotate_logs]", "commands: rotate_logs"), "commands"),
+    (GOOD.replace('  - {log: "disk"}', "  - just text"), "bad signal"),
+    (GOOD.replace("## Remediation", "## Symptoms"), "duplicate section"),
+    (GOOD + "x" * 200_000, "too large"),
+])
+def test_odd_front_matter_is_a_knowledge_base_error(text: str, message: str) -> None:
+    with pytest.raises(KnowledgeBaseError, match=message):
+        parse_runbook(text, "x.md", COMMANDS)
+
+
+def test_test_split_phrases_are_not_in_the_runbooks() -> None:
+    """Wording used by the test scenarios must not be copied into the runbooks."""
+    from src.data import FAULT_MESSAGES
+
+    text = " ".join(r.read_text(encoding="utf-8").lower() for r in (ROOT / "kb").glob("*.md"))
+    leaked = [m for by_split in FAULT_MESSAGES.values() for m in by_split["test"]
+              for phrase in re.findall(r"[a-z][a-z ]{9,}[a-z]", m.lower()) if phrase in text]
+    assert leaked == []
+    for phrase in ("too many clients", "enospc", "unrotated", "hit ratio collapsed",
+                   "valid sessions are rejected"):
+        assert phrase not in text
