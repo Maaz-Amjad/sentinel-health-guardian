@@ -12,10 +12,10 @@ from src import ROOT
 
 # Every module under src/, app/ and mcp_server/ belongs to exactly one group.
 SERVER_SIDE = {"src.data", "src.db", "src.nl2sql", "src.sqlguard", "src.kb", "src.embed",
-               "src.policy", "src.simulator"}                       # plus all of mcp_server
+               "src.policy", "src.simulator", "src.evaluate"}                       # plus all of mcp_server
 AGENT_SIDE = {"src.graph", "src.chat", "src.postmortem", "src.agents", "src.monitor",
               "src.diagnose", "src.remediate", "src.state", "src.checkpoint", "app.api"}
-SHARED = {"src", "src.llm", "src.observability", "app"}             # agent code may import these
+SHARED = {"src", "src.llm", "src.observability", "src.grounding", "app"}             # agent code may import these
 FORBIDDEN_EXTERNAL = {"sqlite3", "_sqlite3",          # data
                       "subprocess",                    # commands
                       "importlib", "runpy"}            # ways around this check

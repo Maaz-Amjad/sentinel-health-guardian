@@ -120,5 +120,13 @@ def test_authorizer_layer_itself_refuses(database: Path, sql: str) -> None:
         run_select(database, sql)
 
 
+def test_restricted_queries_see_only_allowed_tables_and_functions(database: Path) -> None:
+    allowed = frozenset({"servers"})
+    assert run_select(database, "SELECT count(*) FROM servers", allowed_tables=allowed).rows == [(6,)]
+    for sql in ("SELECT * FROM logs", "SELECT * FROM sqlite_master", "SELECT randomblob(8) FROM servers"):
+        with pytest.raises(QueryError):
+            run_select(database, sql, allowed_tables=allowed)
+
+
 def test_reference_time_is_the_newest_row_of_logs_or_metrics(database: Path) -> None:
     assert reference_time(database) == "2026-06-30 06:00:00"

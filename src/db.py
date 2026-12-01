@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import sqlite3
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,6 +21,14 @@ ALLOWED_ACTIONS = {sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FU
 # Largest string or blob a query may build. The progress handler cannot interrupt a single
 # function call, so this bounds how long and how big one call can get.
 MAX_VALUE_BYTES = 1_000_000
+
+
+# Functions allowed in a query written by a model. SQLite reports like/glob as functions too.
+ALLOWED_FUNCTIONS = frozenset("""
+    count sum total avg min max round abs length lower upper substr substring trim ltrim rtrim
+    instr coalesce ifnull nullif iif like glob date time datetime julianday strftime unixepoch
+    group_concat concat row_number rank dense_rank lag lead first_value last_value ntile
+""".split())
 
 
 class QueryError(Exception):
@@ -41,21 +49,34 @@ def connect_ro(path: Path) -> sqlite3.Connection:
     return sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
 
 
-def _authorize(action: int, arg1: str | None, arg2: str | None, *_: Any) -> int:
-    if action not in ALLOWED_ACTIONS:
-        return sqlite3.SQLITE_DENY
-    if action == sqlite3.SQLITE_FUNCTION and (arg2 or "").lower() == "load_extension":
-        return sqlite3.SQLITE_DENY
-    return sqlite3.SQLITE_OK
+def _authorizer(allowed_tables: frozenset[str] | None) -> Callable[..., int]:
+    """Reads only. With allowed_tables, also only those tables and ALLOWED_FUNCTIONS."""
+    def authorize(action: int, arg1: str | None, arg2: str | None, *_: Any) -> int:
+        if action not in ALLOWED_ACTIONS:
+            return sqlite3.SQLITE_DENY
+        if action == sqlite3.SQLITE_FUNCTION:
+            name = (arg2 or "").lower()
+            if name == "load_extension" or (allowed_tables is not None and name not in ALLOWED_FUNCTIONS):
+                return sqlite3.SQLITE_DENY
+        if action == sqlite3.SQLITE_READ and allowed_tables is not None:
+            # an empty table name is a column of a subquery's result
+            if arg1 and arg1.lower() not in allowed_tables:
+                return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    return authorize
 
 
 def run_select(path: Path, sql: str, params: Sequence[Any] = (), max_rows: int = 200,
-               timeout_seconds: float = 2.0) -> Result:
-    """Run one read statement and return at most max_rows rows."""
+               timeout_seconds: float = 2.0, allowed_tables: frozenset[str] | None = None) -> Result:
+    """Run one read statement and return at most max_rows rows. Pass allowed_tables for any
+    SQL that did not come from this code."""
+    if allowed_tables is not None and sql.lstrip().lower().startswith("explain"):
+        raise QueryError("only SELECT is allowed")
     with closing(connect_ro(path)) as con:
         deadline = time.monotonic() + timeout_seconds
         con.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_VALUE_BYTES)
-        con.set_authorizer(_authorize)
+        con.set_authorizer(_authorizer(allowed_tables))
         con.set_progress_handler(lambda: int(time.monotonic() > deadline), 1000)
         too_slow = f"query exceeded {timeout_seconds} s"
         try:
