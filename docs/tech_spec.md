@@ -206,7 +206,8 @@ that change needs approval. Embeddings are local (BGE-small), never through the 
 
 `src/llm.py`: provider adapter, JSONL cache keyed on provider, model, temperature, system prompt,
 prompt and schema; per-model rate limiter that reads recent call times from the shared call log
-under a file lock, so the API and MCP processes together stay within RPM and TPM; exponential backoff on 429 and 5xx; hard daily
+under a file lock, so the API and MCP processes together stay within RPM and TPM; a fixed gap
+between calls (`min_interval_seconds`: 6 s for Flash-Lite, at most 10 a minute); exponential backoff on 429 and 5xx; hard daily
 cap per model counted from the call log (shared by the API and MCP processes, day boundary at
 midnight Pacific); fake client for tests and offline demo.
 

@@ -302,9 +302,15 @@ class LLMClient:
                 if self.calls_today(request.model) >= limits["daily_cap"]:
                     raise QuotaExhausted(f"daily cap of {limits['daily_cap']} reached for {request.model}")
                 now = self.now()
-                recent = sorted((ts, n) for ts, n in self._requests_of(request.model)
-                                if now - ts < timedelta(seconds=60))
-                if len(recent) < limits["rpm"] and sum(n for _, n in recent) + tokens <= limits["tpm"]:
+                made = self._requests_of(request.model)
+                recent = sorted((ts, n) for ts, n in made if now - ts < timedelta(seconds=60))
+                # a fixed gap between calls: bursts up to the limit get 429s
+                gap = 0.0
+                if made:
+                    since_last = (now - max(ts for ts, _ in made)).total_seconds()
+                    gap = limits.get("min_interval_seconds", 0) - since_last
+                fits = len(recent) < limits["rpm"] and sum(n for _, n in recent) + tokens <= limits["tpm"]
+                if fits and gap <= 0:
                     call_id = uuid.uuid4().hex
                     _append_jsonl(self.call_log_path, {
                         "type": "request", "id": call_id, "ts": now.isoformat(),
@@ -312,7 +318,8 @@ class LLMClient:
                     })
                     self.calls_made += 1
                     return call_id
-                wait = max(0.1, 60 - (now - recent[0][0]).total_seconds())
+                window = 0.0 if fits else 60 - (now - recent[0][0]).total_seconds()
+                wait = max(0.1, window, gap)
             self.sleep(wait)
 
     def _record(self, call_id: str, status: str) -> None:

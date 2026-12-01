@@ -47,7 +47,8 @@ class Clock:
 
 def config(**limits: int) -> dict[str, Any]:
     full = load_config()
-    full["llm"]["limits"][MODEL].update(limits)
+    # no gap unless a test asks for one, so each limit is tested on its own
+    full["llm"]["limits"][MODEL].update({"min_interval_seconds": 0, **limits})
     return full
 
 
@@ -240,7 +241,7 @@ def test_two_real_processes_share_the_daily_cap(tmp_path: Path) -> None:
         "from src import load_config\n"
         "from src.llm import FakeTransport, LLMClient, QuotaExhausted\n"
         "cfg = load_config()\n"
-        f"cfg['llm']['limits']['{MODEL}'].update(daily_cap=20, rpm=1000)\n"
+        f"cfg['llm']['limits']['{MODEL}'].update(daily_cap=20, rpm=1000, min_interval_seconds=0)\n"
         "client = LLMClient(cfg, root=Path(sys.argv[1]), transport=FakeTransport(lambda r: 'ok'))\n"
         "for n in range(30):\n"
         "    try:\n"

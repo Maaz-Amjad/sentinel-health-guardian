@@ -22,10 +22,11 @@ llm:
     router: gemini-3.5-flash-lite
     answer: gemini-3.5-flash-lite
   # Free tier, read from this project's AI Studio rate-limit page on 2026-12-01.
-  # rpm/tpm/rpd are Google's limits; daily_cap is our own lower stop.
+  # rpm/tpm/rpd are Google's limits; daily_cap is our own lower stop, and
+  # min_interval_seconds the gap we keep between calls (6 s = at most 10 a minute).
   limits:
-    gemini-3.5-flash-lite: {rpm: 15, tpm: 250000, rpd: 500, daily_cap: 400}
-    gemini-3.8-flash: {rpm: 5, tpm: 250000, rpd: 20, daily_cap: 15}
+    gemini-3.5-flash-lite: {rpm: 15, tpm: 250000, rpd: 500, daily_cap: 400, min_interval_seconds: 6}
+    gemini-3.8-flash: {rpm: 5, tpm: 250000, rpd: 20, daily_cap: 15, min_interval_seconds: 20}
 
 loop:
   max_retries: 2              # 3 attempts in total
