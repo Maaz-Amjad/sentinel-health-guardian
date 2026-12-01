@@ -64,6 +64,11 @@ def _failed(state: IncidentState) -> list[dict[str, Any]]:
     return [a for a in state.get("attempts", []) if a.get("status") == "executed"]
 
 
+def _queries(step: str, result: dict[str, Any]) -> list[dict[str, Any]]:
+    """The SQL a get_system_logs call reported, labelled with the step that used it."""
+    return [{"step": step, "sql": q["sql"], "params": q.get("params", [])} for q in result.get("queries", [])]
+
+
 def _escalate(reason: str, event: str) -> dict[str, Any]:
     return {"status": "escalated", "reason": reason, "events": [event]}
 
@@ -83,7 +88,7 @@ def build_graph(deps: Deps, checkpointer: Any):
         budget = _budget(state, config)
         summary = await off_loop(summarise, detection, client, budget)
         return {"detection": detection, "summary": summary, "server_id": detection["primary"],
-                "llm_calls": budget.used, "status": "running",
+                "llm_calls": budget.used, "status": "running", "queries": _queries("monitor", telemetry),
                 "events": [f"monitor: {len(detection['anomalies'])} anomalies, primary {detection['primary']}"]}
 
     async def investigate(state: IncidentState) -> dict[str, Any]:
@@ -103,7 +108,8 @@ def build_graph(deps: Deps, checkpointer: Any):
             result = {"question": question, "status": answer.get("status"), "sql": answer.get("sql"),
                       "columns": answer.get("columns", []), "rows": answer.get("rows", [])[:MAX_ROWS_KEPT],
                       "answer": answer.get("answer")}
-        return {"investigation": result, "llm_calls": budget.used,
+        ran = [{"step": "investigate", "sql": result["sql"], "question": question}] if result.get("sql") else []
+        return {"investigation": result, "llm_calls": budget.used, "queries": ran,
                 "events": [f"investigate: database answered {result['status']}"]}
 
     async def diagnose_node(state: IncidentState) -> dict[str, Any]:
@@ -117,6 +123,7 @@ def build_graph(deps: Deps, checkpointer: Any):
         diagnosis = await off_loop(diagnose, focus, server, {"passages": passages}, client, config,
                                    _failed(state), budget)
         return {"diagnosis": diagnosis, "kb_passages": passages, "retry": False, "llm_calls": budget.used,
+                "queries": _queries("diagnose", focus),
                 "events": [f"diagnose (attempt {state['attempt']}): {diagnosis['category']} "
                            f"({diagnosis['source']}, actionable={diagnosis['actionable']})"]}
 
@@ -140,7 +147,10 @@ def build_graph(deps: Deps, checkpointer: Any):
         result = await gateway.call("execute_system_command", {
             "command": proposal["command"], "server_id": proposal["server_id"],
             "incident_id": state["incident_id"], "runbook_id": proposal["runbook_id"],
-            "approval_token": token})
+            "approval_token": token,
+            # one execution per attempt: if the process dies after the command ran, the repeated
+            # request returns the first result instead of running it again
+            "request_id": f"{state['incident_id']}:{state['attempt']}"})
         status = result.get("status")
         record = {"status": status, "rule": result.get("rule"), "risk": result.get("risk"),
                   "message": result.get("message"), "output": result.get("output")}
@@ -172,15 +182,16 @@ def build_graph(deps: Deps, checkpointer: Any):
         if telemetry.get("status") not in ("ok", "no_data"):
             return _escalate("telemetry is unavailable after the fix", "verify: telemetry unavailable")
         verdict = verify(state["detection"], detect(telemetry, config))
+        ran = _queries("verify", telemetry)
         if verdict["passed"]:
             attempts = [*state["attempts"]]
             attempts[-1] = attempts[-1] | {"outcome": "cleared"}
-            return {"verification": verdict, "attempts": attempts, "status": "resolved",
+            return {"verification": verdict, "attempts": attempts, "status": "resolved", "queries": ran,
                     "reason": f"anomalies cleared after attempt {state['attempt']}",
                     "events": ["verify: passed"]}
         attempts = [*state["attempts"]]
         attempts[-1] = attempts[-1] | {"outcome": "still anomalous: " + ", ".join(verdict["remaining"])}
-        update: dict[str, Any] = {"verification": verdict, "attempts": attempts}
+        update: dict[str, Any] = {"verification": verdict, "attempts": attempts, "queries": ran}
         if state["attempt"] > max_retries:
             return update | _escalate(f"still anomalous after {state['attempt']} attempts",
                                       "verify: failed, no retries left")

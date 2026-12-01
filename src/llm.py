@@ -333,6 +333,8 @@ class LLMClient:
 
     # ---- calling -------------------------------------------------------------
     def _call(self, request: Request, role: str) -> str:
+        if self.transport is offline_transport:       # nothing is sent, so nothing is logged or counted
+            raise LLMUnavailable("offline mode: answer not in cache")
         attempts = self.max_backoff_retries + 1
         for attempt in range(1, attempts + 1):
             try:

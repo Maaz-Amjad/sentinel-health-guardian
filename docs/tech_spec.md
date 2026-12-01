@@ -112,7 +112,20 @@ blocked | rejected | retries used | no quota | no runbook ─► escalate (termi
 ```
 
 Checkpoints: a text-file saver (from the course Lecture 4 solution) under `artifacts/checkpoints/`,
-one file per incident, written by temporary file and rename.
+one file per incident, written by temporary file and rename. The file name carries a hash of the exact
+incident id, so two ids never share a file. A damaged checkpoint file is an error: the incident
+stops rather than starting over and forgetting what already ran. Saves are serialised by a lock
+(one process runs the loop).
+
+Executed queries: every SQL statement the loop used (the ones `get_system_logs` reports in monitor,
+diagnose and verify, and the one `query_database` ran in investigate) is kept in the state with the
+step that used it, for the post-mortem.
+
+Exactly-once execution: `execute` sends a `request_id` (`<incident>:<attempt>`). The server keeps,
+in the same transaction as the simulated effect, which request ids ran. A repeated request returns
+the first output, marked `replayed`, without a new approval and without running again, so a crash
+between the command and its checkpoint cannot run it twice. Reusing an id for a different command
+or server is blocked (P0).
 
 Approvals: the graph always pauses before the `await_approval` node. The driver `run_incident`
 resumes at once if a decision is already recorded, and otherwise returns the paused state. Decisions
@@ -136,7 +149,7 @@ Server: `mcp_server/server.py`, MCP Python SDK, stdio. Exactly four tools:
 | Tool | Returns |
 |---|---|
 | `get_system_logs(server_id?, level?, since_minutes?, limit?)` | log rows, per-window aggregates, server metrics, reference time, the SQL it ran |
-| `execute_system_command(command, server_id, incident_id, runbook_id, approval_token?)` | `executed`, `blocked` or `approval_required`, with rule, risk and simulated output |
+| `execute_system_command(command, server_id, incident_id, runbook_id, approval_token?, request_id?)` | `executed`, `blocked` or `approval_required`, with rule, risk and simulated output |
 | `query_knowledge_base(query, k?)` | runbook passages with ID, runbook, section, score |
 | `query_database(nl_query)` | status, SQL, columns, rows, answer or refusal reason, model calls |
 

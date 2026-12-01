@@ -9,6 +9,7 @@ approval tokens never enter the graph state.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import re
@@ -27,14 +28,16 @@ from langgraph.checkpoint.base import (WRITES_IDX_MAP, BaseCheckpointSaver, Chan
 from src import ROOT, load_config
 
 
-RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
+class CheckpointError(RuntimeError):
+    """A checkpoint file exists but cannot be read. The incident must not start over as if it were new."""
 
 
 def _safe_name(thread_id: str) -> str:
+    """A readable prefix plus a hash of the exact id, so two different ids never share a file (and
+    names like `con` that Windows reserves cannot occur)."""
     cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", thread_id).strip("._") or "thread"
-    if cleaned.lower() in RESERVED:           # Windows device names cannot be file names
-        cleaned = f"_{cleaned}"
-    return f"{cleaned[:100]}.txt"
+    digest = hashlib.sha256(thread_id.encode("utf-8", errors="surrogatepass")).hexdigest()[:12]
+    return f"{cleaned[:60]}-{digest}.txt"
 
 
 # LangGraph saves a checkpoint and its pending writes from different threads. Each save reads the
@@ -77,11 +80,17 @@ class TextFileCheckpointSaver(BaseCheckpointSaver):
         return self.folder / _safe_name(thread_id)
 
     def _read(self, thread_id: str) -> dict[str, Any]:
-        path = self._path(thread_id)
+        return self._read_path(self._path(thread_id), thread_id)
+
+    @staticmethod
+    def _read_path(path: Path, thread_id: str) -> dict[str, Any]:
+        """The stored data, or empty if there is no file. A file that cannot be read is an error."""
         try:
             data = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+            if not isinstance(data, dict) or not isinstance(data.get("namespaces", {}), dict):
+                raise ValueError("unexpected content")
         except (OSError, ValueError):
-            data = {}
+            raise CheckpointError(f"the checkpoint file of incident {thread_id!r} is damaged") from None
         data.setdefault("thread_id", thread_id)
         data.setdefault("namespaces", {})
         return data
@@ -139,8 +148,9 @@ class TextFileCheckpointSaver(BaseCheckpointSaver):
 
     def list(self, config: RunnableConfig | None, *, filter: dict[str, Any] | None = None,
              before: RunnableConfig | None = None, limit: int | None = None) -> Iterator[CheckpointTuple]:
-        if config is None:
-            threads = [p.stem for p in self.folder.glob("*.txt")] if self.folder.exists() else []
+        if config is None:        # every incident: the id is stored inside each file
+            files = sorted(self.folder.glob("*.txt")) if self.folder.exists() else []
+            threads = [self._read_path(p, "")["thread_id"] for p in files]
         else:
             threads = [config["configurable"]["thread_id"]]
         wanted_ns = config["configurable"].get("checkpoint_ns") if config else None

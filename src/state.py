@@ -25,9 +25,10 @@ class IncidentState(TypedDict, total=False):
     approval: str          # none | pending | approved | rejected (never the token itself)
     llm_calls: int         # model calls used so far, against the incident budget
     events: Annotated[list[str], operator.add]
+    queries: Annotated[list[dict[str, Any]], operator.add]   # every SQL statement used: step, sql
 
 
 def initial_state(incident_id: str) -> IncidentState:
     return {"incident_id": incident_id, "status": "running", "reason": "", "server_id": None,
             "attempt": 1, "retry": False, "attempts": [], "approval": "none", "llm_calls": 0,
-            "proposal": None, "execution": None, "verification": None, "events": []}
+            "proposal": None, "execution": None, "verification": None, "events": [], "queries": []}

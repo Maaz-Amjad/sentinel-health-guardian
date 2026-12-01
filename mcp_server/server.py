@@ -164,10 +164,20 @@ def build_server(config: dict[str, Any] | None = None, root: Path = ROOT,
                         lambda: system_logs(config, root, server_id, level, since_minutes, limit))
 
     def run_command(command: str, server_id: str, incident_id: str, runbook_id: str,
-                    approval_token: str | None) -> dict[str, Any]:
+                    approval_token: str | None, request_id: str | None) -> dict[str, Any]:
         from src import kb as knowledge
         from src import policy, simulator
 
+        runtime = root / config["data"]["runtime_db"]
+        if request_id and active_db(config, root).resolve() == runtime.resolve():
+            seen = simulator.lookup(request_id, runtime)     # this request already ran: do not run it again
+            if seen is not None:
+                if (seen["command"], seen["server"]) != (command, server_id):
+                    return {"status": "blocked", "rule": "P0", "risk": None, "simulated": True,
+                            "message": "this request id was already used for another action"}
+                return {"status": "executed", "rule": "P5", "risk": None, "simulated": True,
+                        "message": "already executed; not run again", "output": seen["output"],
+                        "replayed": True}
         try:
             if "kb" not in shared:
                 shared["kb"] = kb or knowledge.build(config, root, embedder)
@@ -181,12 +191,11 @@ def build_server(config: dict[str, Any] | None = None, root: Path = ROOT,
         result = {"status": decision.status, "rule": decision.rule, "risk": decision.risk,
                   "message": decision.message, "simulated": True}
         if decision.status == "executed":
-            runtime = root / config["data"]["runtime_db"]
             try:
                 # only the database that was checked may be changed
                 result["output"] = simulator.apply(command, server_id,
                                                    runtime if db.resolve() == runtime.resolve() else None,
-                                                   config["seed"])
+                                                   config["seed"], request_id)
             except BaseException:
                 if decision.nonce:
                     ledger.release(decision.nonce)      # nothing ran, so the approval is not spent
@@ -195,12 +204,14 @@ def build_server(config: dict[str, Any] | None = None, root: Path = ROOT,
 
     @server.tool()
     async def execute_system_command(command: str, server_id: str, incident_id: str, runbook_id: str,
-                                     approval_token: str | None = None) -> dict[str, Any]:
+                                     approval_token: str | None = None,
+                                     request_id: str | None = None) -> dict[str, Any]:
         """Run a simulated remediation command, subject to the command policy. Nothing is run
-        for real. Returns executed, blocked (with the rule) or approval_required."""
+        for real. Returns executed, blocked (with the rule) or approval_required. With a
+        request_id, repeating the request returns the first result instead of running it again."""
         result = await anyio.to_thread.run_sync(
             _guarded, "execute_system_command",
-            lambda: run_command(command, server_id, incident_id, runbook_id, approval_token))
+            lambda: run_command(command, server_id, incident_id, runbook_id, approval_token, request_id))
         if result.get("status") == "error":     # a failure never counts as permission
             result = {"status": "blocked", "rule": "P0", "risk": None, "simulated": True,
                       "message": "the command could not be checked; nothing was run"}

@@ -30,12 +30,27 @@ def _load(con: sqlite3.Connection) -> dict:
     """The state, from the attached state file (schema `sim`)."""
     con.execute("CREATE TABLE IF NOT EXISTS sim.sim_state (key TEXT PRIMARY KEY, value TEXT)")
     row = dict(con.execute("SELECT key, value FROM sim.sim_state").fetchall())
-    return {"applied": json.loads(row.get("applied", "[]")), "tick": int(row.get("tick", 0))}
+    return {"applied": json.loads(row.get("applied", "[]")), "tick": int(row.get("tick", 0)),
+            "requests": json.loads(row.get("requests", "{}"))}
 
 
 def _save(con: sqlite3.Connection, state: dict) -> None:
     con.executemany("INSERT OR REPLACE INTO sim.sim_state VALUES (?, ?)",
-                    [("applied", json.dumps(state["applied"])), ("tick", str(state["tick"]))])
+                    [("applied", json.dumps(state["applied"])), ("tick", str(state["tick"])),
+                     ("requests", json.dumps(state["requests"]))])
+
+
+def lookup(request_id: str, runtime_db: Path) -> dict | None:
+    """What was done for this request id (command, server, output), or None if nothing was."""
+    path = state_path(runtime_db)
+    if not path.is_file():
+        return None
+    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as con:
+        try:
+            row = con.execute("SELECT value FROM sim_state WHERE key = 'requests'").fetchone()
+        except sqlite3.Error:
+            return None
+    return json.loads(row[0]).get(request_id) if row else None
 
 
 def is_healed(scenario: Scenario, applied: list[str]) -> bool:
@@ -75,11 +90,13 @@ def _advance(con: sqlite3.Connection, scenario: Scenario, healed: bool, tick: in
     sync_servers(con)
 
 
-def apply(command: str, server_id: str, runtime_db: Path | None, seed: int = 42) -> str:
+def apply(command: str, server_id: str, runtime_db: Path | None, seed: int = 42,
+          request_id: str | None = None) -> str:
     """Pretend to run `command` on `server_id` and return what a terminal would show.
 
     runtime_db is None when the database that was checked is not the runtime database:
-    then nothing changes.
+    then nothing changes. With a request_id the step happens at most once: asking again with the
+    same id (after a crash, say) returns the first output and changes nothing.
     """
     hostname = next((s[1] for s in SERVERS if s[0] == server_id), server_id)
     output = f"[simulated] {command} on {hostname}: completed"
@@ -95,10 +112,18 @@ def apply(command: str, server_id: str, runtime_db: Path | None, seed: int = 42)
         con.execute("BEGIN IMMEDIATE")
         try:
             state = _load(con)
+            seen = state["requests"].get(request_id) if request_id else None
+            if seen is not None:                       # decided inside the lock, so it cannot race
+                con.execute("ROLLBACK")
+                if (seen["command"], seen["server"]) != (command, server_id):
+                    raise ValueError("this request id was used for another action")
+                return seen["output"]
             if server_id == scenario.server_id and command in scenario.fix_commands \
                     and command not in state["applied"]:
                 state["applied"].append(command)
             state["tick"] += 1
+            if request_id:
+                state["requests"][request_id] = {"command": command, "server": server_id, "output": output}
             _advance(con, scenario, is_healed(scenario, state["applied"]), state["tick"], seed)
             _save(con, state)
             con.execute("COMMIT")

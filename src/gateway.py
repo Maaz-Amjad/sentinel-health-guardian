@@ -7,6 +7,7 @@ inside the same process (tests).
 
 from __future__ import annotations
 
+import os
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -48,7 +49,8 @@ async def open_gateway(source: str | None = None, offline: bool = False) -> Asyn
     """Start `python -m mcp_server.server` and connect to it. Startup takes about half a minute
     (it loads the embedding model first)."""
     args = ["-m", "mcp_server.server"] + (["--source", source] if source else [])
-    env = get_default_environment() | ({"SENTINEL_OFFLINE": "1"} if offline else {})
+    passed_on = {k: os.environ[k] for k in ("SENTINEL_LOG_PATH", "SENTINEL_OFFLINE") if k in os.environ}
+    env = get_default_environment() | passed_on | ({"SENTINEL_OFFLINE": "1"} if offline else {})
     params = StdioServerParameters(command=sys.executable, args=args, cwd=str(ROOT), env=env)
     async with stdio_client(params) as (read, write):
         async with ClientSession(read, write) as session:
