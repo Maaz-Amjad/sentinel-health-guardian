@@ -30,6 +30,8 @@ llm:
 
 loop:
   max_retries: 2              # 3 attempts in total
+  checkpoint_dir: artifacts/checkpoints
+  recursion_limit: 80
   max_llm_calls_per_incident: 8
 chat:
   max_llm_calls_per_message: 3

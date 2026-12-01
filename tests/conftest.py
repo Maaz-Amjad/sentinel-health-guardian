@@ -25,6 +25,11 @@ def no_real_model(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("SENTINEL_LOG_PATH", str(tmp_path / "events.jsonl"))
 
 
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
+
+
 class BagEmbedder:
     """Words hashed into 64 buckets. Cheap and deterministic; real retrieval is tested elsewhere."""
 

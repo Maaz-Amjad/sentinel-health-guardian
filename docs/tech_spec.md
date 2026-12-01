@@ -111,7 +111,18 @@ verify fail and attempt <= max_retries ─► retry=True ─► diagnose
 blocked | rejected | retries used | no quota | no runbook ─► escalate (terminal) ─► postmortem
 ```
 
-Checkpoints: a text-file saver (from the course Lecture 4 solution) under `artifacts/checkpoints/`.
+Checkpoints: a text-file saver (from the course Lecture 4 solution) under `artifacts/checkpoints/`,
+one file per incident, written by temporary file and rename.
+
+Approvals: the graph always pauses before the `await_approval` node. The driver `run_incident`
+resumes at once if a decision is already recorded, and otherwise returns the paused state. Decisions
+come from an `Approvals` object (the API's approval endpoint in production); the approval token is
+fetched at the moment of use and is never stored in the state or the checkpoint. A command the
+policy refuses (blocked) escalates at once; a rejection escalates; an approval for a different
+command does nothing.
+
+Agent calls (CrewAI, and the model client's rate-limit waits) are blocking, so the graph runs them in
+worker threads; CrewAI refuses to run inside an event loop.
 
 ### Verification
 Re-read telemetry through `get_system_logs` and compare with the pre-fix baseline. It passes only
