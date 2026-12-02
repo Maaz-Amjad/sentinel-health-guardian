@@ -1,6 +1,6 @@
 """LangGraph checkpointer that keeps each incident's state in one text file.
 
-Adapted from the course Lecture 4 solution. Nothing is kept in memory between calls, so an
+Nothing is kept in memory between calls, so an
 incident survives a restart and can be resumed from its last step. Files go under
 artifacts/checkpoints and are written by temporary file and rename. State holds no credentials:
 approval tokens never enter the graph state.
