@@ -97,6 +97,13 @@ PAUSED = lambda b: b["status"] == "awaiting_approval"  # noqa: E731
 
 
 # --- startup, health, auth -------------------------------------------------------------------
+def test_client_keys_are_read_from_the_env_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("SENTINEL_API_KEYS", "x")      # so teardown removes what the .env load sets
+    monkeypatch.delenv("SENTINEL_API_KEYS")
+    (tmp_path / ".env").write_text(f"SENTINEL_API_KEYS={KEY}\n", encoding="utf-8")
+    create_app(load_config(), root=tmp_path)          # must not raise ConfigError
+
+
 def test_the_api_will_not_start_without_client_keys(monkeypatch: pytest.MonkeyPatch, rig) -> None:
     monkeypatch.delenv("SENTINEL_API_KEYS")
     with pytest.raises(ConfigError):
