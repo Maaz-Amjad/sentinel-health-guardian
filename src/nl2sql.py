@@ -22,6 +22,7 @@ from src.grounding import validate
 from src.llm import Budget, LLMClient, LLMUnavailable
 from src.observability import log_event
 from src.sqlguard import Schema
+from src.tracing import traced
 
 MAX_QUESTION = 500
 MAX_SAMPLES = 12
@@ -78,6 +79,7 @@ def sample_values(path: Path, schema: Schema) -> dict[tuple[str, str], list[str]
     return found
 
 
+@traced("nl2sql.schema", "tool", inputs=lambda **kw: {"tables": list(kw.get("schema") or {})})
 def describe_schema(schema: Schema, samples: dict[tuple[str, str], list[str]]) -> str:
     lines = ["Tables:"]
     for table, columns in schema.items():
@@ -109,6 +111,7 @@ def keywords(schema: Schema, samples: dict[tuple[str, str], list[str]]) -> set[s
     return set(DOMAIN_WORDS) | {w for w in re.findall(r"[a-z]+", text) if len(w) > 3}
 
 
+@traced("nl2sql.scope_check", "tool", inputs=lambda **kw: {"question": kw.get("question")})
 def in_scope(question: str, schema: Schema, samples: dict, embedder: Any,
              threshold: float) -> tuple[bool, str]:
     """Cheap check before spending a call. Only clearly unrelated questions fail."""
@@ -151,6 +154,7 @@ class Settings:
                    config["nl2sql"]["scope_threshold"])
 
 
+@traced("nl2sql", "chain", inputs=lambda **kw: {"question": kw.get("question")})
 def answer_question(question: str, path: Path, settings: Settings, client: LLMClient,
                     embedder: Any = None, budget: Budget | None = None,
                     translate: Callable[..., SqlAnswer] | None = None) -> dict[str, Any]:

@@ -14,6 +14,7 @@ from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
 from src.db import ALLOWED_FUNCTIONS
+from src.tracing import traced
 
 Schema = dict[str, list[tuple[str, str]]]
 MAX_SQL_LENGTH = 2000
@@ -50,6 +51,7 @@ def _reject(reason: str) -> Verdict:
     return Verdict(False, reason)
 
 
+@traced("sql_guard", "tool", inputs=lambda **kw: {"sql": kw.get("sql")})
 def check(sql: str, schema: Schema, max_rows: int = 200) -> Verdict:
     """Is this one harmless SELECT over the given schema?"""
     text = sql.strip().rstrip(";").strip()

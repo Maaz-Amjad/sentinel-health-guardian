@@ -22,6 +22,8 @@ from mcp.server.fastmcp import FastMCP
 from src import ROOT, load_config
 from src.db import active_db, get_schema, reference_time, run_select
 from src.observability import log_event
+from src import tracing
+from src.tracing import span
 
 TOOL_NAMES = ("get_system_logs", "execute_system_command", "query_knowledge_base", "query_database")
 LOG_LEVELS = ("INFO", "WARN", "ERROR")
@@ -138,7 +140,10 @@ def system_logs(config: dict[str, Any], root: Path, server_id: str | None, level
 def _guarded(tool: str, action: Callable[[], dict[str, Any]]) -> dict[str, Any]:
     """Run a tool body; log it; turn failures into a status without internal details."""
     try:
-        result = action()
+        with span(f"mcp.{tool}", "tool", {"tool": tool}) as run:
+            result = action()
+            if run is not None:
+                run.end(outputs={"status": result.get("status")})
     except FileNotFoundError:
         result = {"status": "unavailable", "message": "the configured database does not exist"}
     except Exception as exc:  # noqa: BLE001 - nothing internal may reach the client
@@ -285,6 +290,7 @@ def main() -> None:
     config = load_config()
     if args.source:
         config["data"]["source"] = args.source
+    tracing.setup(config)
     preload()
     build_server(config).run("stdio")
 

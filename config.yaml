@@ -21,6 +21,7 @@ llm:
     nl2sql: gemini-3.5-flash-lite
     router: gemini-3.5-flash-lite
     answer: gemini-3.5-flash-lite
+    chat: gemini-3.5-flash-lite
   # Free tier, read from this project's AI Studio rate-limit page on 2026-12-01.
   # rpm/tpm/rpd are Google's limits; daily_cap is our own lower stop, and
   # min_interval_seconds the gap we keep between calls (6 s = at most 10 a minute).
@@ -35,6 +36,7 @@ loop:
   max_llm_calls_per_incident: 8
 chat:
   max_llm_calls_per_message: 3
+  router_min_similarity: 0.5   # the no-model router says 'none' below this; not tuned
 
 sql:
   max_rows: 200
@@ -87,8 +89,13 @@ diagnosis:
                cache_stampede, auth_error_spike]
 
 api:
-  rate_limit_per_minute: 30
+  rate_limit_per_minute: 30        # per API key
+  max_body_bytes: 65536
+  cors_origins: ["http://localhost:3000"]
+  enable_admin: false              # scenario control for demos (needs the approver key)
+  max_chat_chars: 1000
 
 observability:
+  # Sends prompts, SQL and tool results to LangSmith (key and project come from .env). Off by default.
   langsmith: false
   log_path: artifacts/sentinel.log.jsonl

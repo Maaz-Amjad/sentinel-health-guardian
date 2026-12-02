@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from src import ROOT, load_config
+from src.tracing import traced
 
 ALLOWED_ACTIONS = {sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION,
                    sqlite3.SQLITE_RECURSIVE}
@@ -103,6 +104,7 @@ def _authorizer(allowed_tables: frozenset[str] | None, local_names: frozenset[st
     return authorize
 
 
+@traced("sql_execute", "tool", inputs=lambda **kw: {"sql": kw.get("sql"), "max_rows": kw.get("max_rows")})
 def run_select(path: Path, sql: str, params: Sequence[Any] = (), max_rows: int = 200,
                timeout_seconds: float = 2.0, allowed_tables: frozenset[str] | None = None,
                local_names: frozenset[str] = frozenset()) -> Result:

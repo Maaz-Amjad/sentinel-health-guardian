@@ -30,6 +30,7 @@ from pydantic import BaseModel, ValidationError
 
 from src import ROOT, load_config
 from src.observability import log_event
+from src.tracing import traced
 
 QUOTA_DAY = ZoneInfo("America/Los_Angeles")   # free-tier daily quotas reset at midnight Pacific
 RETRYABLE_CODES = {429, 500, 502, 503, 504}
@@ -365,6 +366,9 @@ class LLMClient:
                 return text
         raise AssertionError("unreachable")
 
+    @traced("llm.generate", "llm", inputs=lambda **kw: {
+        "role": kw.get("role"), "system": kw.get("system"), "prompt": kw.get("prompt"),
+        "schema": getattr(kw.get("schema"), "__name__", None)})
     def generate(self, role: str, prompt: str, system: str = "",
                  schema: type[BaseModel] | None = None, budget: Budget | None = None) -> Reply:
         """Answer from cache when possible. Empty or schema-invalid answers are never cached."""
