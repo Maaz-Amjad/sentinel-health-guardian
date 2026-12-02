@@ -65,6 +65,12 @@ def test_redaction() -> None:
     assert len(out["rows"]) == 40 and len(out["long"]) == tracing.MAX_TEXT
 
 
+def test_redaction_covers_the_approver_key_header_name() -> None:
+    out = redact({"X-Approver-Key": "approver-key-" + "c" * 10, "x_approver_key": "another-value-123",
+                  "headers": {"approver": "v" * 20}})
+    assert "ccccc" not in str(out) and "another-value" not in str(out) and "vvvvv" not in str(out)
+
+
 def test_wrapping_does_not_change_behaviour() -> None:
     @traced("demo", "chain", inputs=lambda **kw: {"x": kw.get("x")})
     def double(x: int, flag: bool = False) -> int:

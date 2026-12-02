@@ -160,6 +160,47 @@ def test_oversized_and_malformed_requests(rig) -> None:
         assert c.post("/chat", headers=HEAD, json={"nope": 1}).status_code == 422
 
 
+def test_chunked_bodies_cannot_get_around_the_size_limit(rig) -> None:
+    def chunks():
+        for _ in range(40):
+            yield b"x" * 50_000                                   # 2 MB, no Content-Length
+
+    with TestClient(rig().app()) as c:
+        for headers in ({}, HEAD):
+            assert c.post("/chat", headers=headers, content=chunks()).status_code == 411
+
+
+def test_wrong_keys_are_throttled_but_do_not_lock_out_good_ones(rig) -> None:
+    with TestClient(rig().app()) as c:
+        codes = [c.post("/query", headers={"X-API-Key": f"wrong-key-{i:012d}"}, json={"question": "x"}).status_code
+                 for i in range(40)]
+        assert codes[0] == 401 and 429 in codes and set(codes) <= {401, 429}
+        assert c.post("/query", headers=HEAD, json={"question": "How many servers are there?"}).status_code == 200
+
+
+def test_security_headers(rig) -> None:
+    with TestClient(rig().app()) as c:
+        headers = c.get("/health").headers
+        assert headers["x-frame-options"] == "DENY" and headers["referrer-policy"] == "no-referrer"
+        assert headers["x-content-type-options"] == "nosniff" and headers["cache-control"] == "no-store"
+
+
+def test_a_paused_incident_cannot_lock_everyone_out_forever(rig) -> None:
+    config = fast_config(load_config())
+    config["data"]["source"] = "scenario"
+    config["api"]["approval_timeout_seconds"] = 1
+    with TestClient(rig("D06", config=config).app()) as c:
+        first = c.post("/incidents", headers=HEAD).json()["incident_id"]
+        wait_for(c, first, PAUSED)
+        assert c.post("/incidents", headers=HEAD).status_code == 409           # still inside the timeout
+        time.sleep(1.3)
+        second = c.post("/incidents", headers=HEAD)
+        assert second.status_code == 202                                        # the pause has expired
+        old = c.get(f"/incidents/{first}", headers=HEAD).json()
+        assert old["status"] == "escalated" and "timed out" in old["reason"]
+        assert c.post(f"/incidents/{first}/approval", headers=APPROVE, json={"decision": "approve"}).status_code == 409
+
+
 def test_request_ids_and_logs_without_keys(rig) -> None:
     with TestClient(rig().app()) as c:
         assert re.fullmatch(r"[0-9a-f]{16}", c.get("/health").headers["X-Request-ID"])

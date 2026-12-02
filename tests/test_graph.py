@@ -150,6 +150,16 @@ async def test_the_graph_pauses_for_approval_and_resumes_after_it(rig) -> None:
     assert state["status"] == "resolved" and snapshot.next == () and attempts(state) == ["kill_process"]
 
 
+async def test_an_approval_is_spent_when_its_command_runs(rig) -> None:
+    manual = Manual()
+    r = rig("D06", approvals=manual)
+    await r.run()
+    manual.decide("INC-1", "kill_process", "SRV-003", "approved")
+    state, _ = await r.run()
+    assert state["status"] == "resolved" and attempts(state) == ["kill_process"]
+    assert manual.status("INC-1", "kill_process", "SRV-003") == "pending"      # one decision, one execution
+
+
 async def test_pending_stays_paused(rig) -> None:
     r = rig("D06", approvals=Manual())
     await r.run()
