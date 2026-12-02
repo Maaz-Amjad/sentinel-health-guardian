@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from app.security import Auth, RateLimiter
@@ -28,6 +28,7 @@ from src.gateway import Gateway
 from src.graph import run_incident
 from src.llm import LLMClient
 from src.observability import log_context, log_event
+from src.postmortem import is_finished, render
 
 INCIDENT_ID = re.compile(r"INC-\d{14}-[0-9a-f]{4}")
 MAX_ROWS_SHOWN = 10
@@ -234,6 +235,16 @@ async def get_incident(incident_id: str, request: Request, _: str = Depends(clie
     state = state_of(request)
     values = await _load(state, incident_id)
     return public(values, incident_id in state.tasks, state.failures.get(incident_id))
+
+
+@router.get("/incidents/{incident_id}/postmortem")
+async def get_postmortem(incident_id: str, request: Request, _: str = Depends(client_key)) -> Response:
+    """The report, as markdown, once the incident has ended. Built from the recorded state only."""
+    state = state_of(request)
+    values = await _load(state, incident_id)
+    if incident_id in state.tasks or not is_finished(values):
+        raise HTTPException(409, "the incident has not finished")
+    return Response(render(values), media_type="text/markdown; charset=utf-8")
 
 
 @router.post("/incidents/{incident_id}/resume", status_code=202)

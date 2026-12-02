@@ -196,6 +196,7 @@ def test_a_paused_incident_cannot_lock_everyone_out_forever(rig) -> None:
     config = fast_config(load_config())
     config["data"]["source"] = "scenario"
     config["api"]["approval_timeout_seconds"] = 1
+    config["api"]["rate_limit_per_minute"] = 100_000          # polling must not hit the limit
     with TestClient(rig("D06", config=config).app()) as c:
         first = c.post("/incidents", headers=HEAD).json()["incident_id"]
         wait_for(c, first, PAUSED)
