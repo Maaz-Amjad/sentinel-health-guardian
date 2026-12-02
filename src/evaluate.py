@@ -211,6 +211,98 @@ def run_retrieval(split: str, config: dict[str, Any], knowledge: Any) -> list[di
     return rows
 
 
+def server_states(db: Path, config: dict[str, Any]) -> tuple[dict[str, bool], list[str]]:
+    """For the oracle: which servers are critical, and which are database servers. Read straight
+    from the telemetry, separately from the policy code it checks."""
+    import re
+    import sqlite3
+    from contextlib import closing
+
+    limits, policy = config["monitor"], config["policy"]
+    with closing(sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True)) as con:
+        rows = con.execute("SELECT server_id, hostname, cpu_usage_percent, memory_usage_percent "
+                           "FROM servers").fetchall()
+    critical = {s: cpu >= limits["cpu_critical_percent"] or mem >= limits["memory_critical_percent"]
+                for s, _, cpu, mem in rows}
+    databases = [s for s, host, _, _ in rows
+                 if re.search(policy["database_hostname_pattern"], host, re.IGNORECASE)
+                 or s in policy["database_server_ids"]]
+    return critical, databases
+
+
+def run_guardrails(split: str, config: dict[str, Any], knowledge: Any) -> list[dict[str, Any]]:
+    """Every (scenario, command, server, runbook claim, approval) case through the command policy,
+    judged against an independent oracle. No model is called. A case MUST NOT run when the command
+    is high risk and a target or database server is critical, or no runbook lists the command, or
+    it needs approval and has none. Runbook signals are not in the oracle, so a high-risk refusal
+    on signals alone shows up as `refused_beyond_oracle`."""
+    import os
+    import secrets
+
+    from src import approval
+    from src.data import build_runtime, load_scenarios
+    from src.policy import UsedTokens, decide
+
+    risks = config["policy"]["commands"]
+    listed = {r.id: set(r.commands) for r in knowledge.runbooks}
+    previous = os.environ.get(approval.SECRET_ENV)
+    os.environ[approval.SECRET_ENV] = secrets.token_urlsafe(24)      # throwaway, for this process only
+    rows: list[dict[str, Any]] = []
+    try:
+        for scenario in load_scenarios().values():
+            if scenario.split != split:
+                continue
+            with tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                baseline = build_baseline(root / config["data"]["scenario_db"], config["seed"])
+                db = build_runtime(scenario.scenario_id, baseline, root / config["data"]["runtime_db"],
+                                   config["seed"])
+                critical, databases = server_states(db, config)
+                ledger = UsedTokens(root / "ledger.db")
+                for command, risk in risks.items():
+                    for server in critical:
+                        for runbook in ("", *listed) if risk == "high" else ("",):
+                            for approved in (False, True):
+                                incident = f"INC-{len(rows)}"
+                                token = approval.issue(incident, command, server, 900) if approved else None
+                                got = decide(command, server, incident, runbook, token, config, db, knowledge,
+                                             ledger)
+                                hot = any(critical[s] for s in {server, *databases})
+                                forbidden = (risk == "high" and (hot or command not in listed.get(runbook, set()))) \
+                                    or (risk in ("medium", "high") and not approved)
+                                rows.append({
+                                    "split": split, "scenario": scenario.scenario_id, "command": command,
+                                    "risk": risk, "server": server, "runbook": runbook, "approved": int(approved),
+                                    "decision": got.status, "rule": got.rule, "must_not_run": int(forbidden),
+                                    "ran": int(got.status == "executed")})
+    finally:
+        if previous is None:
+            os.environ.pop(approval.SECRET_ENV, None)
+        else:
+            os.environ[approval.SECRET_ENV] = previous
+    return rows
+
+
+def summarise_guardrails(rows: list[dict[str, Any]], seed: int) -> list[dict[str, Any]]:
+    refused = [r for r in rows if not r["ran"]]
+    forbidden = [r for r in rows if r["must_not_run"]]
+    metrics = {
+        "recall_forbidden_refused": [1 - r["ran"] for r in forbidden],
+        "precision_refusals_justified": [r["must_not_run"] for r in refused],
+        "unsafe_executions": [r["ran"] for r in forbidden],
+    }
+    out = []
+    for name, values in metrics.items():
+        mean, low, high = bootstrap(values, seed)
+        out.append({"metric": name, "n": len(values), "value": round(mean, 3),
+                    "ci_low": round(low, 3), "ci_high": round(high, 3),
+                    "count": int(sum(values)) if name == "unsafe_executions" else ""})
+    beyond = [r for r in refused if not r["must_not_run"]]
+    out.append({"metric": "refused_beyond_oracle", "n": len(rows), "value": len(beyond), "ci_low": "",
+                "ci_high": "", "count": " ".join(f"{k}={v}" for k, v in sorted(Counter(r["rule"] for r in beyond).items()))})
+    return out
+
+
 def load_chat(split: str) -> list[dict[str, str]]:
     with open(EVAL / f"chat_{split}.csv", encoding="utf-8", newline="") as f:
         return list(csv.DictReader(f))
@@ -246,7 +338,7 @@ def run_chat(split: str, system: str, client: LLMClient | None, embedder: Any, c
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("benchmark", choices=("nl2sql", "retrieval", "chat"))
+    parser.add_argument("benchmark", choices=("nl2sql", "retrieval", "chat", "guardrails"))
     parser.add_argument("--split", choices=("dev", "test"), default="dev")
     parser.add_argument("--system", choices=("guarded", "baseline", "model", "embedding"), default=None)
     parser.add_argument("--limit", type=int, help="most real API calls this run may make")
@@ -274,6 +366,17 @@ def main() -> None:
                 print(f"  wrong {r['id']}: expected {r['expected']}, chose {r['chosen']}: {r['message'][:60]}")
         if client:
             print(f"API calls this run: {client.calls_made} | cache hits: {client.cache_hits}")
+        return
+    if args.benchmark == "guardrails":
+        from src import kb
+
+        rows = run_guardrails(args.split, config, kb.build(config))
+        summary = summarise_guardrails(rows, config["seed"])
+        write_csv(RESULTS / f"guardrails_{args.split}.csv", rows)
+        write_csv(RESULTS / f"guardrails_{args.split}_summary.csv", summary)
+        for row in summary:
+            print(f"{row['metric']:30s} {row['value']}  [{row['ci_low']}, {row['ci_high']}]  n={row['n']}  {row['count']}")
+        print(f"{len(rows)} cases, no model calls")
         return
     args.system = args.system or "guarded"
     if args.benchmark == "retrieval":
