@@ -11,11 +11,12 @@ import pytest
 from src import ROOT
 
 # Every module under src/, app/ and mcp_server/ belongs to exactly one group.
-SERVER_SIDE = {"src.data", "src.db", "src.nl2sql", "src.sqlguard", "src.kb", "src.embed",
+SERVER_SIDE = {"app.admin", "src.data", "src.db", "src.nl2sql", "src.sqlguard", "src.kb", "src.embed",
                "src.policy", "src.simulator", "src.evaluate"}                       # plus all of mcp_server
 AGENT_SIDE = {"src.graph", "src.chat", "src.postmortem", "src.agents", "src.monitor",
               "src.diagnose", "src.remediate", "src.state", "src.checkpoint", "src.gateway", "src.chat", "app.api"}
-SHARED = {"src", "src.llm", "src.observability", "src.grounding", "src.approval", "src.tracing", "app"}             # agent code may import these
+SHARED = {"src", "src.llm", "src.observability", "src.grounding", "src.approval", "src.tracing", "app", "app.security"}
+COMPOSITION = {"app.main"}      # wires both sides together at startup; no agent imports it             # agent code may import these
 FORBIDDEN_EXTERNAL = {"sqlite3", "_sqlite3",          # data
                       "subprocess",                    # commands
                       "importlib", "runpy"}            # ways around this check
@@ -104,7 +105,7 @@ def project_modules(root: Path) -> set[str]:
 
 def test_every_module_is_classified() -> None:
     unknown = {m for m in project_modules(ROOT)
-               if m not in SERVER_SIDE | AGENT_SIDE | SHARED and m.split(".")[0] != "mcp_server"}
+               if m not in SERVER_SIDE | AGENT_SIDE | SHARED | COMPOSITION and m.split(".")[0] != "mcp_server"}
     assert not unknown, f"classify these modules: {sorted(unknown)}"
     assert not AGENT_SIDE & (SERVER_SIDE | SHARED)
 

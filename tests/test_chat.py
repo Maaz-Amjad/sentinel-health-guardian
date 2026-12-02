@@ -90,7 +90,7 @@ async def test_a_database_question_goes_to_query_database(world, knowledge) -> N
 
 
 async def test_logs_are_summarised_by_the_model_when_its_wording_is_grounded(world, knowledge) -> None:
-    events, calls, _ = await run(world, knowledge, "show errors on SRV-003")
+    events, calls, _ = await run(world, knowledge, "show errors on SRV-003", scenario="D01")   # SRV-003 is faulty
     got = by_event(events)
     assert calls == [("get_system_logs", {"server_id": "SRV-003", "level": "ERROR", "since_minutes": 30,
                                           "limit": 20})]
@@ -104,7 +104,7 @@ async def test_an_ungrounded_summary_falls_back_to_the_template(world, knowledge
             return model(request)
         return json.dumps({"text": "SRV-009 is at 99 percent CPU."})
 
-    events, _, _ = await run(world, knowledge, "show errors on SRV-003", FakeTransport(lying))
+    events, _, _ = await run(world, knowledge, "show errors on SRV-003", FakeTransport(lying), scenario="D01")
     answer = by_event(events)["answer"]
     assert answer["source"] == "template" and "SRV-009" not in answer["text"] and "SRV-003" in answer["text"]
 

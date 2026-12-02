@@ -211,11 +211,44 @@ def run_retrieval(split: str, config: dict[str, Any], knowledge: Any) -> list[di
     return rows
 
 
+def load_chat(split: str) -> list[dict[str, str]]:
+    with open(EVAL / f"chat_{split}.csv", encoding="utf-8", newline="") as f:
+        return list(csv.DictReader(f))
+
+
+def run_chat(split: str, system: str, client: LLMClient | None, embedder: Any, config: dict[str, Any]
+             ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Tool selection: does the router pick the labelled tool? `model` asks the model (one call per
+    message); `embedding` is the no-model baseline."""
+    from src.chat import ROUTER_PROMPT, ROUTER_SYSTEM, EmbeddingRouter, Route
+    from src.llm import Budget
+
+    router = EmbeddingRouter(embedder, config["chat"]["router_min_similarity"]) if system == "embedding" else None
+    rows = []
+    for item in load_chat(split):
+        started = time.perf_counter()
+        try:
+            if router:
+                chosen = router.route(item["message"]).tool
+            else:
+                reply = client.generate("router", ROUTER_PROMPT.format(message=item["message"]),
+                                        ROUTER_SYSTEM, Route, Budget(1))
+                chosen = Route.model_validate_json(reply.text).tool
+        except LLMUnavailable:
+            chosen = "unavailable"
+        rows.append({"id": item["id"], "message": item["message"], "expected": item["tool"], "chosen": chosen,
+                     "correct": int(chosen == item["tool"]), "seconds": round(time.perf_counter() - started, 3)})
+    mean, low, high = bootstrap([r["correct"] for r in rows], config["seed"])
+    summary = [{"metric": "tool_selection_accuracy", "n": len(rows), "value": round(mean, 3),
+                "ci_low": round(low, 3), "ci_high": round(high, 3)}]
+    return rows, summary
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("benchmark", choices=("nl2sql", "retrieval"))
+    parser.add_argument("benchmark", choices=("nl2sql", "retrieval", "chat"))
     parser.add_argument("--split", choices=("dev", "test"), default="dev")
-    parser.add_argument("--system", choices=("guarded", "baseline"), default="guarded")
+    parser.add_argument("--system", choices=("guarded", "baseline", "model", "embedding"), default=None)
     parser.add_argument("--limit", type=int, help="most real API calls this run may make")
     parser.add_argument("--final", action="store_true", help="allow the test split (Phase 9, once)")
     args = parser.parse_args()
@@ -223,6 +256,26 @@ def main() -> None:
         parser.error("the test split is run once, in Phase 9, with --final")
     config = load_config()
     set_seed(config["seed"])
+    if args.benchmark == "chat":
+        system = args.system or "model"
+        if system not in ("model", "embedding"):
+            parser.error("chat systems are model or embedding")
+        if system == "model" and args.limit is None:
+            parser.error("--limit is required for the model router")
+        client = LLMClient(config, max_calls=args.limit) if system == "model" else None
+        rows, summary = run_chat(args.split, system, client, default_embedder() if system == "embedding" else None,
+                                 config)
+        write_csv(RESULTS / f"chat_{args.split}_{system}.csv", rows)
+        write_csv(RESULTS / f"chat_{args.split}_{system}_summary.csv", summary)
+        print(f"tool selection accuracy {summary[0]['value']:.3f} [{summary[0]['ci_low']:.3f}, "
+              f"{summary[0]['ci_high']:.3f}] n={summary[0]['n']}")
+        for r in rows:
+            if not r["correct"]:
+                print(f"  wrong {r['id']}: expected {r['expected']}, chose {r['chosen']}: {r['message'][:60]}")
+        if client:
+            print(f"API calls this run: {client.calls_made} | cache hits: {client.cache_hits}")
+        return
+    args.system = args.system or "guarded"
     if args.benchmark == "retrieval":
         from src import kb
 

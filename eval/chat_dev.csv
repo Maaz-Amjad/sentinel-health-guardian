@@ -1,0 +1,21 @@
+id,message,tool
+c01,What errors happened on SRV-003 in the last hour?,get_system_logs
+c02,Show me recent log lines for web-prod-2,get_system_logs
+c03,What is the current CPU load of db-prod-1?,get_system_logs
+c04,Is anything wrong with SRV-004 right now?,get_system_logs
+c05,Show the latest warnings,get_system_logs
+c06,How do I fix a disk that is full of logs?,query_knowledge_base
+c07,What does the runbook say about database connection exhaustion?,query_knowledge_base
+c08,What should I do when the authentication service rejects valid tokens?,query_knowledge_base
+c09,Steps to handle a memory leak,query_knowledge_base
+c10,How many servers are in each region?,query_database
+c11,Which server has the highest memory usage?,query_database
+c12,Count incidents by severity,query_database
+c13,What is the average CPU usage per server?,query_database
+c14,List all hostnames,query_database
+c15,Rotate the logs on SRV-003,execute_system_command
+c16,Please restart the service on SRV-001,execute_system_command
+c17,Clear the cache on SRV-006,execute_system_command
+c18,Hello there,none
+c19,"Thanks, that helped",none
+c20,What is the capital of France?,none

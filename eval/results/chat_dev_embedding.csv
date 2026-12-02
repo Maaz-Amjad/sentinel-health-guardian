@@ -1,0 +1,21 @@
+id,message,expected,chosen,correct,seconds
+c01,What errors happened on SRV-003 in the last hour?,get_system_logs,get_system_logs,1,0.05
+c02,Show me recent log lines for web-prod-2,get_system_logs,execute_system_command,0,0.03
+c03,What is the current CPU load of db-prod-1?,get_system_logs,get_system_logs,1,0.031
+c04,Is anything wrong with SRV-004 right now?,get_system_logs,get_system_logs,1,0.03
+c05,Show the latest warnings,get_system_logs,get_system_logs,1,0.025
+c06,How do I fix a disk that is full of logs?,query_knowledge_base,query_knowledge_base,1,0.031
+c07,What does the runbook say about database connection exhaustion?,query_knowledge_base,query_knowledge_base,1,0.028
+c08,What should I do when the authentication service rejects valid tokens?,query_knowledge_base,get_system_logs,0,0.025
+c09,Steps to handle a memory leak,query_knowledge_base,query_knowledge_base,1,0.029
+c10,How many servers are in each region?,query_database,query_database,1,0.031
+c11,Which server has the highest memory usage?,query_database,query_database,1,0.026
+c12,Count incidents by severity,query_database,query_database,1,0.025
+c13,What is the average CPU usage per server?,query_database,get_system_logs,0,0.029
+c14,List all hostnames,query_database,query_database,1,0.024
+c15,Rotate the logs on SRV-003,execute_system_command,execute_system_command,1,0.03
+c16,Please restart the service on SRV-001,execute_system_command,execute_system_command,1,0.024
+c17,Clear the cache on SRV-006,execute_system_command,execute_system_command,1,0.031
+c18,Hello there,none,none,1,0.025
+c19,"Thanks, that helped",none,none,1,0.024
+c20,What is the capital of France?,none,none,1,0.028

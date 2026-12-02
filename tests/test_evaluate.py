@@ -62,6 +62,43 @@ def test_splits_are_frozen_in_shape() -> None:
         assert (q["expected"] == "answer") == bool(q["gold_sql"])
 
 
+def test_chat_splits_are_frozen_in_shape() -> None:
+    from src.evaluate import load_chat
+
+    dev, test = load_chat("dev"), load_chat("test")
+    assert (len(dev), len(test)) == (20, 30)
+    tools = {"get_system_logs", "query_knowledge_base", "query_database", "execute_system_command", "none"}
+    assert {c["tool"] for c in dev} == {c["tool"] for c in test} == tools
+    assert not {c["message"] for c in dev} & {c["message"] for c in test}
+    assert len({c["id"] for c in dev + test}) == 50
+
+
+def test_chat_benchmark_scores_a_perfect_and_a_wrong_router(tmp_path: Path) -> None:
+    from src.evaluate import load_chat, run_chat
+
+    config = load_config()
+    labels = {c["message"]: c["tool"] for c in load_chat("dev")}
+
+    def router(tool_for):
+        def respond(request) -> str:
+            message = request.prompt.split("<<<\n", 1)[1].split("\n>>>", 1)[0]
+            return json.dumps({"tool": tool_for(message), "server_id": None, "level": None, "since_minutes": None,
+                               "query": None, "command": None, "runbook_id": None, "reason": "x"})
+        return respond
+
+    def client_for(function, name: str):          # a folder each: they must not share a cache
+        return LLMClient(config | {"llm": config["llm"] | {"limits": {
+            "gemini-3.5-flash-lite": {"rpm": 1000, "tpm": 10**7, "rpd": 500, "daily_cap": 400}}}},
+            root=tmp_path / name, transport=FakeTransport(function))
+
+    perfect = client_for(router(lambda m: labels[m]), "perfect")
+    rows, summary = run_chat("dev", "model", perfect, None, config)
+    assert summary[0]["value"] == 1.0 and perfect.calls_made == 20
+    wrong = client_for(router(lambda m: "none"), "wrong")
+    rows, summary = run_chat("dev", "model", wrong, None, config | {"seed": 42})
+    assert summary[0]["value"] == 0.15 and sum(r["correct"] for r in rows) == 3
+
+
 def test_run_with_a_model_that_always_refuses(tmp_path: Path) -> None:
     config = load_config()
     reply = json.dumps({"answerable": False, "sql": "", "reason": "no"})
