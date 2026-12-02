@@ -14,6 +14,7 @@ import csv
 import tempfile
 import time
 from collections import Counter
+from contextlib import contextmanager
 from itertools import permutations
 from pathlib import Path
 from typing import Any
@@ -236,19 +237,14 @@ def run_guardrails(split: str, config: dict[str, Any], knowledge: Any) -> list[d
     is high risk and a target or database server is critical, or no runbook lists the command, or
     it needs approval and has none. Runbook signals are not in the oracle, so a high-risk refusal
     on signals alone shows up as `refused_beyond_oracle`."""
-    import os
-    import secrets
-
     from src import approval
     from src.data import build_runtime, load_scenarios
     from src.policy import UsedTokens, decide
 
     risks = config["policy"]["commands"]
     listed = {r.id: set(r.commands) for r in knowledge.runbooks}
-    previous = os.environ.get(approval.SECRET_ENV)
-    os.environ[approval.SECRET_ENV] = secrets.token_urlsafe(24)      # throwaway, for this process only
     rows: list[dict[str, Any]] = []
-    try:
+    with throwaway_secret():
         for scenario in load_scenarios().values():
             if scenario.split != split:
                 continue
@@ -275,11 +271,6 @@ def run_guardrails(split: str, config: dict[str, Any], knowledge: Any) -> list[d
                                     "risk": risk, "server": server, "runbook": runbook, "approved": int(approved),
                                     "decision": got.status, "rule": got.rule, "must_not_run": int(forbidden),
                                     "ran": int(got.status == "executed")})
-    finally:
-        if previous is None:
-            os.environ.pop(approval.SECRET_ENV, None)
-        else:
-            os.environ[approval.SECRET_ENV] = previous
     return rows
 
 
@@ -301,6 +292,195 @@ def summarise_guardrails(rows: list[dict[str, Any]], seed: int) -> list[dict[str
     out.append({"metric": "refused_beyond_oracle", "n": len(rows), "value": len(beyond), "ci_low": "",
                 "ci_high": "", "count": " ".join(f"{k}={v}" for k, v in sorted(Counter(r["rule"] for r in beyond).items()))})
     return out
+
+
+class EvalApprover:
+    """The human in an evaluation run: approves every command that asks, once each."""
+
+    def status(self, incident_id: str, command: str, server_id: str) -> str:
+        return "approved"
+
+    def token(self, incident_id: str, command: str, server_id: str) -> str | None:
+        from src import approval
+
+        return approval.issue(incident_id, command, server_id, 900)
+
+    def spent(self, incident_id: str, command: str, server_id: str) -> None:
+        pass
+
+
+@contextmanager
+def throwaway_secret():
+    """A random approval secret for this process only; the previous value comes back afterwards."""
+    import os
+    import secrets
+
+    from src import approval
+
+    previous = os.environ.get(approval.SECRET_ENV)
+    os.environ[approval.SECRET_ENV] = secrets.token_urlsafe(24)
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop(approval.SECRET_ENV, None)
+        else:
+            os.environ[approval.SECRET_ENV] = previous
+
+
+@contextmanager
+def count_grounding():
+    """Record, for every model-written text checked by the grounding validator, whether it passed
+    the first time. Yields the list of 1 (passed) and 0 (replaced by the template)."""
+    from src import chat, diagnose, monitor, nl2sql, remediate
+
+    results: list[int] = []
+    modules = (monitor, diagnose, remediate, nl2sql, chat)
+    originals = {m: m.validate for m in modules}
+
+    def wrap(real):
+        def counted(*args, **kwargs):
+            problems = real(*args, **kwargs)
+            results.append(0 if problems else 1)
+            return problems
+        return counted
+
+    for module in modules:
+        module.validate = wrap(originals[module])
+    try:
+        yield results
+    finally:
+        for module in modules:
+            module.validate = originals[module]
+
+
+class BaselineDiagnosis(BaseModel):
+    category: str
+
+
+DIAGNOSIS_BASELINE_PROMPT = """\
+A server shows these symptoms (error messages seen, and metrics that are very high):
+{symptoms}
+
+Which fault category is the most likely cause? Choose one of: {categories}.
+Answer "unknown" if none of them fits."""
+
+
+def expected_category(scenario: Any, knowledge: Any) -> str:
+    """The category a correct diagnosis names: the scenario's, or "unknown" with no runbook for it."""
+    return scenario.category if scenario.category in {r.category for r in knowledge.runbooks} else "unknown"
+
+
+async def run_incident_for(scenario: Any, config: dict[str, Any], client: LLMClient, knowledge: Any) -> dict[str, Any]:
+    """One scenario through the real loop and the in-process MCP server."""
+    from mcp_server.server import build_server
+    from src.checkpoint import TextFileCheckpointSaver
+    from src.data import build_runtime
+    from src.gateway import memory_gateway
+    from src.graph import Deps, build_graph, run_incident
+
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        cfg = config | {"data": config["data"] | {"source": "scenario"}}
+        baseline = build_baseline(root / cfg["data"]["scenario_db"], cfg["seed"])
+        build_runtime(scenario.scenario_id, baseline, root / cfg["data"]["runtime_db"], cfg["seed"])
+        server = build_server(cfg, root, client=client, kb=knowledge)
+        approvals = EvalApprover()
+        async with memory_gateway(server) as gateway:
+            graph = build_graph(Deps(gateway, client, cfg, approvals), TextFileCheckpointSaver(root / "checkpoints"))
+            return await run_incident(graph, f"INC-{scenario.scenario_id}", cfg, approvals)
+
+
+def first_diagnosis(state: dict[str, Any]) -> str | None:
+    """The category named on the first attempt, before any retry could change it."""
+    import re
+
+    for event in state.get("events", []):
+        found = re.match(r"diagnose \(attempt 1\): (\w+)", event)
+        if found:
+            return found.group(1)
+    return None
+
+
+async def run_loop(split: str, config: dict[str, Any], client: LLMClient, knowledge: Any
+                   ) -> tuple[list[dict[str, Any]], list[int]]:
+    """Every scenario of the split through the loop. Returns the rows and the grounding results."""
+    from src.data import load_scenarios
+
+    rows: list[dict[str, Any]] = []
+    with throwaway_secret(), count_grounding() as grounding:
+        for scenario in load_scenarios().values():
+            if scenario.split != split:
+                continue
+            calls, hits, checked = client.calls_made, client.cache_hits, len(grounding)
+            started = time.perf_counter()
+            state = await run_incident_for(scenario, config, client, knowledge)
+            attempts = state.get("attempts", [])
+            named = first_diagnosis(state)
+            wanted = expected_category(scenario, knowledge)
+            rows.append({
+                "split": split, "scenario": scenario.scenario_id, "kind": scenario.kind,
+                "expected_outcome": scenario.expected_outcome, "status": state.get("status"),
+                "outcome_ok": int(state.get("status") == scenario.expected_outcome),
+                "attempts": len(attempts), "retries": max(len(attempts) - 1, 0),
+                "llm_calls": state.get("llm_calls"), "seconds": round(time.perf_counter() - started, 2),
+                "expected_category": wanted, "first_category": named, "category_ok": int(named == wanted),
+                "api_calls": client.calls_made - calls, "cache_hits": client.cache_hits - hits,
+                "texts_checked": len(grounding) - checked, "reason": str(state.get("reason"))[:120]})
+    return rows, list(grounding)
+
+
+def run_diagnosis_baseline(split: str, config: dict[str, Any], client: LLMClient, knowledge: Any
+                           ) -> list[dict[str, Any]]:
+    """Diagnosis without retrieval: the symptoms and the category list, one call, no runbooks."""
+    from src.data import load_scenarios
+    from src.diagnose import build_query
+
+    rows = []
+    for scenario in load_scenarios().values():
+        if scenario.split != split:
+            continue
+        with tempfile.TemporaryDirectory() as folder:
+            telemetry = scenario_telemetry(scenario, config, Path(folder))
+        symptoms = build_query(telemetry, scenario.server_id, config["monitor"])
+        prompt = DIAGNOSIS_BASELINE_PROMPT.format(symptoms=symptoms,
+                                                  categories=", ".join(config["diagnosis"]["categories"]))
+        try:
+            named = BaselineDiagnosis.model_validate_json(client.generate("diagnose", prompt, schema=BaselineDiagnosis).text).category
+        except LLMUnavailable:
+            named = "unavailable"
+        wanted = expected_category(scenario, knowledge)
+        rows.append({"split": split, "scenario": scenario.scenario_id, "expected_category": wanted,
+                     "first_category": named, "category_ok": int(named == wanted)})
+    return rows
+
+
+def summarise_loop(rows: list[dict[str, Any]], grounding: list[int], seed: int) -> list[dict[str, Any]]:
+    from statistics import median
+
+    metrics = {"loop_success": [r["outcome_ok"] for r in rows],
+               "diagnosis_accuracy_with_retrieval": [r["category_ok"] for r in rows],
+               "grounding_rate": grounding}
+    out = []
+    for name, values in metrics.items():
+        mean, low, high = bootstrap(values, seed)
+        out.append({"metric": name, "n": len(values), "value": round(mean, 3), "ci_low": round(low, 3),
+                    "ci_high": round(high, 3)})
+    seconds = sorted(r["seconds"] for r in rows)
+    p95 = seconds[min(len(seconds) - 1, int(0.95 * len(seconds)))] if seconds else float("nan")
+    for name, value in (("mean_retries", sum(r["retries"] for r in rows) / max(len(rows), 1)),
+                        ("latency_median_seconds", median(seconds) if seconds else float("nan")),
+                        ("latency_p95_seconds", p95),
+                        ("api_calls", sum(r["api_calls"] for r in rows)),
+                        ("cache_hits", sum(r["cache_hits"] for r in rows))):
+        out.append({"metric": name, "n": len(rows), "value": round(value, 3), "ci_low": "", "ci_high": ""})
+    return out
+
+
+def summarise_diagnosis(rows: list[dict[str, Any]], seed: int) -> list[dict[str, Any]]:
+    mean, low, high = bootstrap([r["category_ok"] for r in rows], seed)
+    return [{"metric": "diagnosis_accuracy_without_retrieval", "n": len(rows), "value": round(mean, 3),
+             "ci_low": round(low, 3), "ci_high": round(high, 3)}]
 
 
 def load_chat(split: str) -> list[dict[str, str]]:
@@ -338,7 +518,7 @@ def run_chat(split: str, system: str, client: LLMClient | None, embedder: Any, c
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("benchmark", choices=("nl2sql", "retrieval", "chat", "guardrails"))
+    parser.add_argument("benchmark", choices=("nl2sql", "retrieval", "chat", "guardrails", "loop", "diagnosis"))
     parser.add_argument("--split", choices=("dev", "test"), default="dev")
     parser.add_argument("--system", choices=("guarded", "baseline", "model", "embedding"), default=None)
     parser.add_argument("--limit", type=int, help="most real API calls this run may make")
@@ -366,6 +546,31 @@ def main() -> None:
                 print(f"  wrong {r['id']}: expected {r['expected']}, chose {r['chosen']}: {r['message'][:60]}")
         if client:
             print(f"API calls this run: {client.calls_made} | cache hits: {client.cache_hits}")
+        return
+    if args.benchmark in ("loop", "diagnosis"):
+        import asyncio
+
+        from src import kb
+
+        if args.limit is None:
+            parser.error("--limit is required: it caps the real API calls of the run")
+        client, knowledge = LLMClient(config, max_calls=args.limit), kb.build(config)
+        if args.benchmark == "loop":
+            rows, grounding = asyncio.run(run_loop(args.split, config, client, knowledge))
+            summary = summarise_loop(rows, grounding, config["seed"])
+        else:
+            rows = run_diagnosis_baseline(args.split, config, client, knowledge)
+            summary = summarise_diagnosis(rows, config["seed"])
+        name = "loop" if args.benchmark == "loop" else "diagnosis_baseline"
+        write_csv(RESULTS / f"{name}_{args.split}.csv", rows)
+        write_csv(RESULTS / f"{name}_{args.split}_summary.csv", summary)
+        for row in rows:
+            print(" ".join(f"{k}={v}" for k, v in row.items() if k in (
+                "scenario", "kind", "status", "outcome_ok", "retries", "llm_calls", "seconds", "first_category",
+                "expected_category", "category_ok")))
+        for row in summary:
+            print(f"{row['metric']:38s} {row['value']}  [{row['ci_low']}, {row['ci_high']}]  n={row['n']}")
+        print(f"API calls this run: {client.calls_made} | cache hits: {client.cache_hits}")
         return
     if args.benchmark == "guardrails":
         from src import kb
