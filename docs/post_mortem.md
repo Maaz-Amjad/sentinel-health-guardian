@@ -3,7 +3,7 @@
 
 # Post-mortem: INC-D03
 
-Synthetic data and simulated commands. Generated from the recorded incident state; no model wrote this report.
+Synthetic data and simulated commands. Assembled by code from the recorded incident state. Quoted model text (the Monitor summary and the root cause) was checked against the tool output before it was recorded; the report itself is a template.
 
 Model calls used by the loop: 6. Attempts: 2.
 

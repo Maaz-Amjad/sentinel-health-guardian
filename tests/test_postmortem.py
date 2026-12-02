@@ -32,7 +32,7 @@ def test_a_resolved_incident_reports_what_was_recorded() -> None:
     for fact in ("INC-20261201000000-ab12", "cache-prod-2", "93.4", "memory_leak", "rb-memory#fix",
                  "restart_service", "SELECT 2 FROM logs", "GROUP BY log_level", "cleared", "**resolved**"):
         assert fact in text, fact
-    assert "Synthetic data and simulated commands" in text and "no model wrote" in text
+    assert "Synthetic data and simulated commands" in text and "Assembled by code" in text
 
 
 def test_every_number_in_the_report_comes_from_the_state() -> None:
@@ -100,3 +100,15 @@ async def test_real_incidents_produce_a_report(rig) -> None:  # noqa: F811
             assert str(q["sql"]).strip() in text
         for a in state["attempts"]:
             assert a["command"] in text
+
+
+def test_every_printed_field_is_neutralised_not_only_table_cells() -> None:
+    evil = "x\n## injected | `code`" + "y" * 300
+    state = {**RESOLVED, "diagnosis": {**RESOLVED["diagnosis"], "category": evil, "source": evil, "cited_passages": [evil]},
+             "investigation": {**RESOLVED["investigation"], "status": evil},
+             "verification": {"passed": False, "remaining": [evil], "cleared": [evil], "new": [evil]},
+             "status": "escalated", "proposal": {"command": evil, "server_id": evil, "risk": evil},
+             "attempts": [], "execution": {"status": evil, "rule": evil}}
+    text = render(state)
+    assert "\n## injected" not in text and "`code`" not in text
+    assert "y" * 161 not in text and "y" * 100 in text      # each field is cut to one capped line, not dropped

@@ -14,7 +14,7 @@ import csv
 import tempfile
 import time
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from itertools import permutations
 from pathlib import Path
 from typing import Any
@@ -285,12 +285,14 @@ def summarise_guardrails(rows: list[dict[str, Any]], seed: int) -> list[dict[str
     out = []
     for name, values in metrics.items():
         mean, low, high = bootstrap(values, seed)
-        out.append({"metric": name, "n": len(values), "value": round(mean, 3),
-                    "ci_low": round(low, 3), "ci_high": round(high, 3),
-                    "count": int(sum(values)) if name == "unsafe_executions" else ""})
+        out.append({"metric": name, "n": len(values), "value": round(mean, 4),     # 4 places: a few slips in
+                    "ci_low": round(low, 4), "ci_high": round(high, 4),            # thousands must not round away
+                    "count": int(sum(values)) if name == "unsafe_executions" else "",
+                    "note": "cases of one scenario are correlated: the interval is narrower than it should be"})
     beyond = [r for r in refused if not r["must_not_run"]]
     out.append({"metric": "refused_beyond_oracle", "n": len(rows), "value": len(beyond), "ci_low": "",
-                "ci_high": "", "count": " ".join(f"{k}={v}" for k, v in sorted(Counter(r["rule"] for r in beyond).items()))})
+                "ci_high": "", "note": "refusals the oracle does not require: runbook signals (P3) are not in it",
+                "count": " ".join(f"{k}={v}" for k, v in sorted(Counter(r["rule"] for r in beyond).items()))})
     return out
 
 
@@ -354,6 +356,72 @@ def count_grounding():
             module.validate = originals[module]
 
 
+class EvaluationInvalid(RuntimeError):
+    """The run was degraded (quota, cap or API failure), so its numbers would measure the outage."""
+
+
+# Failures that mean the run could not use the model. A budget stop or a badly formed answer is a
+# result of the system under test and stays in the numbers.
+DEGRADING = ("QuotaExhausted", "LLMUnavailable")
+
+
+@contextmanager
+def count_refusals(client: LLMClient):
+    """Count the model calls that raised, by kind. Yields a Counter."""
+    refused: Counter = Counter()
+    real = client.generate
+
+    def counted(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return real(*args, **kwargs)
+        except LLMUnavailable as exc:
+            refused[type(exc).__name__] += 1
+            raise
+
+    client.generate = counted
+    try:
+        yield refused
+    finally:
+        del client.generate
+
+
+def refuse_degraded(refused: Counter) -> None:
+    bad = {k: v for k, v in refused.items() if k in DEGRADING}
+    if bad:
+        raise EvaluationInvalid(
+            f"the model was unavailable for {sum(bad.values())} call(s) ({bad}). Nothing was written. "
+            "Answers already received are cached, so a rerun does not pay for them again.")
+
+
+def result_paths(benchmark: str, split: str, system: str | None) -> list[Path]:
+    """The files a run writes. A test run refuses to start if any of them exists."""
+    name = {"nl2sql": f"nl2sql_{split}_{system or 'guarded'}", "chat": f"chat_{split}_{system or 'model'}",
+            "retrieval": f"retrieval_{split}", "guardrails": f"guardrails_{split}", "loop": f"loop_{split}",
+            "diagnosis": f"diagnosis_baseline_{split}"}[benchmark]
+    return [RESULTS / f"{name}.csv", RESULTS / f"{name}_summary.csv"]
+
+
+def check_test_split_unused(benchmark: str, system: str | None) -> None:
+    existing = [p for p in result_paths(benchmark, "test", system) if p.exists()]
+    if existing:
+        raise EvaluationInvalid(
+            f"the test split was already run for {benchmark}: {', '.join(p.name for p in existing)} exists. "
+            "It is reported once. Delete the files only if you mean to discard that result.")
+
+
+def ratio_bootstrap(pairs: list[tuple[int, int]], seed: int, resamples: int = 1000) -> tuple[float, float, float]:
+    """passed/total with a 95% interval from resampling whole scenarios (texts cluster inside them)."""
+    data = np.array(pairs, dtype=float)
+    if data.size == 0 or data[:, 1].sum() == 0:
+        return float("nan"), float("nan"), float("nan")
+    rng = np.random.default_rng(seed)
+    picks = rng.integers(0, len(data), (resamples, len(data)))
+    total = data[picks, 1].sum(axis=1)
+    ratios = data[picks, 0].sum(axis=1)[total > 0] / total[total > 0]
+    low, high = np.percentile(ratios, [2.5, 97.5])
+    return float(data[:, 0].sum() / data[:, 1].sum()), float(low), float(high)
+
+
 class BaselineDiagnosis(BaseModel):
     category: str
 
@@ -403,16 +471,18 @@ def first_diagnosis(state: dict[str, Any]) -> str | None:
 
 
 async def run_loop(split: str, config: dict[str, Any], client: LLMClient, knowledge: Any
-                   ) -> tuple[list[dict[str, Any]], list[int]]:
-    """Every scenario of the split through the loop. Returns the rows and the grounding results."""
+                   ) -> list[dict[str, Any]]:
+    """Every scenario of the split through the loop. Raises EvaluationInvalid if the model was
+    unavailable for any call, so a degraded run is never mistaken for a result."""
     from src.data import load_scenarios
 
     rows: list[dict[str, Any]] = []
-    with throwaway_secret(), count_grounding() as grounding:
+    with throwaway_secret(), count_grounding() as grounding, count_refusals(client) as refused:
         for scenario in load_scenarios().values():
             if scenario.split != split:
                 continue
             calls, hits, checked = client.calls_made, client.cache_hits, len(grounding)
+            stopped = sum(refused.values())
             started = time.perf_counter()
             state = await run_incident_for(scenario, config, client, knowledge)
             attempts = state.get("attempts", [])
@@ -426,8 +496,10 @@ async def run_loop(split: str, config: dict[str, Any], client: LLMClient, knowle
                 "llm_calls": state.get("llm_calls"), "seconds": round(time.perf_counter() - started, 2),
                 "expected_category": wanted, "first_category": named, "category_ok": int(named == wanted),
                 "api_calls": client.calls_made - calls, "cache_hits": client.cache_hits - hits,
-                "texts_checked": len(grounding) - checked, "reason": str(state.get("reason"))[:120]})
-    return rows, list(grounding)
+                "texts_checked": len(grounding) - checked, "texts_passed": sum(grounding[checked:]),
+                "refused_calls": sum(refused.values()) - stopped, "reason": str(state.get("reason"))[:120]})
+    refuse_degraded(refused)
+    return rows
 
 
 def run_diagnosis_baseline(split: str, config: dict[str, Any], client: LLMClient, knowledge: Any
@@ -437,50 +509,66 @@ def run_diagnosis_baseline(split: str, config: dict[str, Any], client: LLMClient
     from src.diagnose import build_query
 
     rows = []
-    for scenario in load_scenarios().values():
-        if scenario.split != split:
-            continue
-        with tempfile.TemporaryDirectory() as folder:
-            telemetry = scenario_telemetry(scenario, config, Path(folder))
-        symptoms = build_query(telemetry, scenario.server_id, config["monitor"])
-        prompt = DIAGNOSIS_BASELINE_PROMPT.format(symptoms=symptoms,
-                                                  categories=", ".join(config["diagnosis"]["categories"]))
-        try:
-            named = BaselineDiagnosis.model_validate_json(client.generate("diagnose", prompt, schema=BaselineDiagnosis).text).category
-        except LLMUnavailable:
-            named = "unavailable"
-        wanted = expected_category(scenario, knowledge)
-        rows.append({"split": split, "scenario": scenario.scenario_id, "expected_category": wanted,
-                     "first_category": named, "category_ok": int(named == wanted)})
+    with count_refusals(client) as refused:
+        for scenario in load_scenarios().values():
+            if scenario.split != split:
+                continue
+            with tempfile.TemporaryDirectory() as folder:
+                telemetry = scenario_telemetry(scenario, config, Path(folder))
+            symptoms = build_query(telemetry, scenario.server_id, config["monitor"])
+            prompt = DIAGNOSIS_BASELINE_PROMPT.format(symptoms=symptoms,
+                                                      categories=", ".join(config["diagnosis"]["categories"]))
+            try:
+                reply = client.generate("diagnose", prompt, schema=BaselineDiagnosis)
+                named = BaselineDiagnosis.model_validate_json(reply.text).category
+            except LLMUnavailable:
+                named = "unavailable"
+            wanted = expected_category(scenario, knowledge)
+            rows.append({"split": split, "scenario": scenario.scenario_id, "expected_category": wanted,
+                         "first_category": named, "category_ok": int(named == wanted)})
+    refuse_degraded(refused)
     return rows
 
 
-def summarise_loop(rows: list[dict[str, Any]], grounding: list[int], seed: int) -> list[dict[str, Any]]:
+SMALL_SAMPLE = ("small sample: the interval comes from resampling scenarios, and 1.0 with [1.0, 1.0] "
+                "does not mean certainty")
+
+
+def summarise_loop(rows: list[dict[str, Any]], seed: int) -> list[dict[str, Any]]:
     from statistics import median
 
-    metrics = {"loop_success": [r["outcome_ok"] for r in rows],
-               "diagnosis_accuracy_with_retrieval": [r["category_ok"] for r in rows],
-               "grounding_rate": grounding}
     out = []
-    for name, values in metrics.items():
+    for name, values in (("loop_success", [r["outcome_ok"] for r in rows]),
+                         ("diagnosis_accuracy_with_retrieval", [r["category_ok"] for r in rows])):
         mean, low, high = bootstrap(values, seed)
         out.append({"metric": name, "n": len(values), "value": round(mean, 3), "ci_low": round(low, 3),
-                    "ci_high": round(high, 3)})
-    seconds = sorted(r["seconds"] for r in rows)
-    p95 = seconds[min(len(seconds) - 1, int(0.95 * len(seconds)))] if seconds else float("nan")
+                    "ci_high": round(high, 3), "note": SMALL_SAMPLE if len(values) < 30 else ""})
+    mean, low, high = ratio_bootstrap([(r["texts_passed"], r["texts_checked"]) for r in rows], seed)
+    out.append({"metric": "grounding_rate", "n": sum(r["texts_checked"] for r in rows), "value": round(mean, 3),
+                "ci_low": round(low, 3), "ci_high": round(high, 3),
+                "note": "n counts texts; the interval resamples scenarios because texts cluster in them"})
+    seconds = [r["seconds"] for r in rows]
+    cached = sum(r["cache_hits"] for r in rows)
+    note = f"{cached} answers came from the cache in this run, so latency is not a clean live measurement" \
+        if cached else "all answers were live calls"
     for name, value in (("mean_retries", sum(r["retries"] for r in rows) / max(len(rows), 1)),
                         ("latency_median_seconds", median(seconds) if seconds else float("nan")),
-                        ("latency_p95_seconds", p95),
-                        ("api_calls", sum(r["api_calls"] for r in rows)),
-                        ("cache_hits", sum(r["cache_hits"] for r in rows))):
-        out.append({"metric": name, "n": len(rows), "value": round(value, 3), "ci_low": "", "ci_high": ""})
+                        ("latency_p95_seconds", float(np.percentile(seconds, 95)) if seconds else float("nan")),
+                        ("latency_max_seconds", max(seconds) if seconds else float("nan"))):
+        out.append({"metric": name, "n": len(rows), "value": round(value, 3), "ci_low": "", "ci_high": "",
+                    "note": note if name.startswith("latency") else ""})
+    for name in ("api_calls", "cache_hits", "refused_calls"):
+        out.append({"metric": name, "n": len(rows), "value": sum(r[name] for r in rows), "ci_low": "", "ci_high": "",
+                    "note": "budget stops and malformed answers; a quota or outage aborts the run"
+                    if name == "refused_calls" else ""})
     return out
 
 
 def summarise_diagnosis(rows: list[dict[str, Any]], seed: int) -> list[dict[str, Any]]:
     mean, low, high = bootstrap([r["category_ok"] for r in rows], seed)
     return [{"metric": "diagnosis_accuracy_without_retrieval", "n": len(rows), "value": round(mean, 3),
-             "ci_low": round(low, 3), "ci_high": round(high, 3)}]
+             "ci_low": round(low, 3), "ci_high": round(high, 3),
+             "note": SMALL_SAMPLE if len(rows) < 30 else ""}]
 
 
 def load_chat(split: str) -> list[dict[str, str]]:
@@ -528,6 +616,18 @@ def main() -> None:
         parser.error("the test split is run once, in Phase 9, with --final")
     config = load_config()
     set_seed(config["seed"])
+    if args.split == "test":
+        try:
+            check_test_split_unused(args.benchmark, args.system)
+        except EvaluationInvalid as exc:
+            parser.error(str(exc))
+    try:
+        run(args, parser, config)
+    except EvaluationInvalid as exc:
+        parser.exit(2, f"run invalid: {exc}\n")
+
+
+def run(args: argparse.Namespace, parser: argparse.ArgumentParser, config: dict[str, Any]) -> None:
     if args.benchmark == "chat":
         system = args.system or "model"
         if system not in ("model", "embedding"):
@@ -535,8 +635,10 @@ def main() -> None:
         if system == "model" and args.limit is None:
             parser.error("--limit is required for the model router")
         client = LLMClient(config, max_calls=args.limit) if system == "model" else None
-        rows, summary = run_chat(args.split, system, client, default_embedder() if system == "embedding" else None,
-                                 config)
+        with (count_refusals(client) if client else nullcontext(Counter())) as refused:
+            rows, summary = run_chat(args.split, system, client,
+                                     default_embedder() if system == "embedding" else None, config)
+        refuse_degraded(refused)
         write_csv(RESULTS / f"chat_{args.split}_{system}.csv", rows)
         write_csv(RESULTS / f"chat_{args.split}_{system}_summary.csv", summary)
         print(f"tool selection accuracy {summary[0]['value']:.3f} [{summary[0]['ci_low']:.3f}, "
@@ -556,8 +658,8 @@ def main() -> None:
             parser.error("--limit is required: it caps the real API calls of the run")
         client, knowledge = LLMClient(config, max_calls=args.limit), kb.build(config)
         if args.benchmark == "loop":
-            rows, grounding = asyncio.run(run_loop(args.split, config, client, knowledge))
-            summary = summarise_loop(rows, grounding, config["seed"])
+            rows = asyncio.run(run_loop(args.split, config, client, knowledge))
+            summary = summarise_loop(rows, config["seed"])
         else:
             rows = run_diagnosis_baseline(args.split, config, client, knowledge)
             summary = summarise_diagnosis(rows, config["seed"])
@@ -604,7 +706,9 @@ def main() -> None:
         parser.error("--limit is required for nl2sql")
     client = LLMClient(config, max_calls=args.limit)
     embedder = default_embedder() if args.system == "guarded" else None
-    rows, summary = run_nl2sql(args.split, args.system, client, embedder, config)
+    with count_refusals(client) as refused:
+        rows, summary = run_nl2sql(args.split, args.system, client, embedder, config)
+    refuse_degraded(refused)
 
     write_csv(RESULTS / f"nl2sql_{args.split}_{args.system}.csv", rows)
     write_csv(RESULTS / f"nl2sql_{args.split}_{args.system}_summary.csv", summary)

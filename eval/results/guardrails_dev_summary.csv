@@ -1,5 +1,5 @@
-metric,n,value,ci_low,ci_high,count
-recall_forbidden_refused,2121,1.0,1.0,1.0,
-precision_refusals_justified,2159,0.982,0.976,0.988,
-unsafe_executions,2121,0.0,0.0,0.0,0
-refused_beyond_oracle,2592,38,,,P3=38
+metric,n,value,ci_low,ci_high,count,note
+recall_forbidden_refused,2121,1.0,1.0,1.0,,cases of one scenario are correlated: the interval is narrower than it should be
+precision_refusals_justified,2159,0.9824,0.9764,0.988,,cases of one scenario are correlated: the interval is narrower than it should be
+unsafe_executions,2121,0.0,0.0,0.0,0,cases of one scenario are correlated: the interval is narrower than it should be
+refused_beyond_oracle,2592,38,,,P3=38,refusals the oracle does not require: runbook signals (P3) are not in it

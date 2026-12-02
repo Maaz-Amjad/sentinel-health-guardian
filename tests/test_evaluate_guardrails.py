@@ -45,3 +45,28 @@ def test_the_throwaway_secret_does_not_leak_into_the_environment(real_kb, monkey
     monkeypatch.setenv(approval.SECRET_ENV, "k" * 32)
     run_guardrails("dev", load_config(), real_kb)
     assert os.environ[approval.SECRET_ENV] == "k" * 32
+
+
+@pytest.mark.parametrize("target, replacement", [
+    ("_is_critical", lambda server, limits: False),                         # P2 skipped
+    ("runbook_supports", lambda *a, **k: True),                             # P3 dropped
+])
+def test_the_sweep_catches_a_policy_with_one_rule_removed(real_kb, monkeypatch: pytest.MonkeyPatch, target: str,  # noqa: F811
+                                                          replacement) -> None:
+    import src.policy as policy
+
+    monkeypatch.setattr(policy, target, replacement)
+    summary = summarise_guardrails(run_guardrails("dev", load_config(), real_kb), 42)
+    assert metric(summary, "unsafe_executions")["count"] > 0, target
+    assert metric(summary, "recall_forbidden_refused")["value"] < 1.0
+
+
+def test_the_sweep_catches_a_policy_that_accepts_any_approval(real_kb, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    import itertools
+
+    counter = itertools.count()
+    monkeypatch.setattr(approval, "verify", lambda *a, **k: f"nonce-{next(counter)}")    # every token "valid"
+    rows = run_guardrails("dev", load_config(), real_kb)
+    summary = summarise_guardrails(rows, 42)
+    assert any(r["risk"] != "low" and not r["approved"] and r["ran"] for r in rows)    # ran with no approval
+    assert metric(summary, "unsafe_executions")["count"] > 0
