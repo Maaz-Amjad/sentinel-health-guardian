@@ -1,0 +1,17 @@
+split,scenario,expected_category,first_category,category_ok
+test,T01,disk_full_logs,disk_full_logs,1
+test,T02,disk_full_logs,disk_full_logs,1
+test,T03,cache_stampede,cache_stampede,1
+test,T04,disk_full_logs,disk_full_logs,1
+test,T05,memory_leak,memory_leak,1
+test,T06,db_connection_exhaustion,db_connection_exhaustion,1
+test,T07,auth_error_spike,auth_error_spike,1
+test,T08,cache_stampede,cache_stampede,1
+test,T09,memory_leak,memory_leak,1
+test,T10,db_connection_exhaustion,db_connection_exhaustion,1
+test,T11,auth_error_spike,auth_error_spike,1
+test,T12,runaway_process,runaway_process,1
+test,T13,runaway_process,runaway_process,1
+test,T14,runaway_process,runaway_process,1
+test,T15,unknown,auth_error_spike,0
+test,T16,unknown,unknown,1

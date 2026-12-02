@@ -1,0 +1,17 @@
+scenario,category,has_runbook,top_categories,best_score,hit_at_1,hit_at_k,no_match
+T01,disk_full_logs,1,disk_full_logs disk_full_logs disk_full_logs,0.8724,1,1,0
+T02,disk_full_logs,1,disk_full_logs disk_full_logs disk_full_logs,0.8655,1,1,0
+T03,cache_stampede,1,cache_stampede cache_stampede cache_stampede,0.8741,1,1,0
+T04,disk_full_logs,1,disk_full_logs disk_full_logs disk_full_logs,0.8655,1,1,0
+T05,memory_leak,1,memory_leak memory_leak memory_leak,0.8065,1,1,0
+T06,db_connection_exhaustion,1,db_connection_exhaustion db_connection_exhaustion db_connection_exhaustion,0.8685,1,1,0
+T07,auth_error_spike,1,auth_error_spike auth_error_spike auth_error_spike,0.8438,1,1,0
+T08,cache_stampede,1,cache_stampede cache_stampede cache_stampede,0.8741,1,1,0
+T09,memory_leak,1,memory_leak memory_leak memory_leak,0.7983,1,1,0
+T10,db_connection_exhaustion,1,db_connection_exhaustion db_connection_exhaustion db_connection_exhaustion,0.8786,1,1,0
+T11,auth_error_spike,1,auth_error_spike auth_error_spike auth_error_spike,0.8741,1,1,0
+T12,runaway_process,1,runaway_process runaway_process runaway_process,0.863,1,1,0
+T13,runaway_process,1,runaway_process runaway_process runaway_process,0.8943,1,1,0
+T14,runaway_process,1,runaway_process runaway_process runaway_process,0.8775,1,1,0
+T15,certificate_expiry,0,runaway_process disk_full_logs auth_error_spike,0.7428,0,0,0
+T16,network_packet_loss,0,cache_stampede runaway_process runaway_process,0.7883,0,0,0

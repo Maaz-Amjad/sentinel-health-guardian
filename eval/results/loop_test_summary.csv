@@ -1,0 +1,11 @@
+metric,n,value,ci_low,ci_high,note
+loop_success,16,1.0,1.0,1.0,"small sample: the interval comes from resampling scenarios, and 1.0 with [1.0, 1.0] does not mean certainty"
+diagnosis_accuracy_with_retrieval,16,1.0,1.0,1.0,"small sample: the interval comes from resampling scenarios, and 1.0 with [1.0, 1.0] does not mean certainty"
+grounding_rate,58,1.0,1.0,1.0,n counts texts; the interval resamples scenarios because texts cluster in them
+mean_retries,16,0.375,,,
+latency_median_seconds,16,23.59,,,"19 answers came from the cache in this run, so latency is not a clean live measurement"
+latency_p95_seconds,16,31.593,,,"19 answers came from the cache in this run, so latency is not a clean live measurement"
+latency_max_seconds,16,35.26,,,"19 answers came from the cache in this run, so latency is not a clean live measurement"
+api_calls,16,56,,,
+cache_hits,16,19,,,
+refused_calls,16,0,,,budget stops and malformed answers; a quota or outage aborts the run

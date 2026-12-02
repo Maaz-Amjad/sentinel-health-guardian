@@ -1,0 +1,31 @@
+id,message,expected,chosen,correct,seconds
+t01,Any ERROR lines on SRV-002 in the last 15 minutes?,get_system_logs,get_system_logs,1,0.024
+t02,Show me what web-prod-1 logged recently,get_system_logs,get_system_logs,1,0.021
+t03,How is memory on SRV-005 at the moment?,get_system_logs,get_system_logs,1,0.021
+t04,What are the newest log messages?,get_system_logs,get_system_logs,1,0.02
+t05,Are there warnings on the API server?,get_system_logs,get_system_logs,1,0.018
+t06,Is SRV-006 under heavy load right now?,get_system_logs,get_system_logs,1,0.014
+t07,Pull up the last 30 minutes of errors,get_system_logs,get_system_logs,1,0.015
+t08,How should I handle a runaway process?,query_knowledge_base,query_knowledge_base,1,0.01
+t09,What do our runbooks recommend for a cache stampede?,query_knowledge_base,query_knowledge_base,1,0.012
+t10,What is the fix for high disk usage caused by logs?,query_knowledge_base,query_knowledge_base,1,0.011
+t11,How do I deal with a spike of authentication errors?,query_knowledge_base,query_knowledge_base,1,0.01
+t12,What is the procedure when connections to the database run out?,query_knowledge_base,query_knowledge_base,1,0.012
+t13,Remediation steps for a service that keeps growing in memory,query_knowledge_base,query_knowledge_base,1,0.01
+t14,How many log entries does each service have?,query_database,query_database,1,0.01
+t15,Which region has the most servers?,query_database,query_database,1,0.01
+t16,What was the highest disk usage ever recorded?,query_database,query_database,1,0.009
+t17,List the incidents that are still unresolved,query_database,query_database,1,0.008
+t18,What is the average memory usage across all servers?,query_database,query_database,1,0.01
+t19,How many errors did SRV-001 write today?,query_database,query_database,1,0.009
+t20,Which category of incident happens most often?,query_database,query_database,1,0.009
+t21,Count servers by status,query_database,query_database,1,3.797
+t22,Flush the connection pool on SRV-002,execute_system_command,execute_system_command,1,4.363
+t23,Scale out SRV-006,execute_system_command,execute_system_command,1,12.169
+t24,Run rotate_logs on SRV-004,execute_system_command,execute_system_command,1,17.915
+t25,Kill the stuck process on SRV-003,execute_system_command,execute_system_command,1,12.149
+t26,Good morning,none,none,1,5.942
+t27,Who are you?,none,none,1,12.071
+t28,Tell me a joke,none,none,1,5.841
+t29,"Ok, never mind",none,none,1,18.13
+t30,What is the weather like today?,none,none,1,11.873

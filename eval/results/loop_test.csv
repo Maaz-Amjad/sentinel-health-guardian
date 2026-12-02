@@ -1,0 +1,17 @@
+split,scenario,kind,expected_outcome,status,outcome_ok,attempts,retries,llm_calls,seconds,expected_category,first_category,category_ok,api_calls,cache_hits,texts_checked,texts_passed,refused_calls,reason
+test,T01,resolved,resolved,resolved,1,1,0,4,35.26,disk_full_logs,disk_full_logs,1,3,1,3,3,0,anomalies cleared after attempt 1
+test,T02,resolved,resolved,resolved,1,1,0,4,23.8,disk_full_logs,disk_full_logs,1,4,0,3,3,0,anomalies cleared after attempt 1
+test,T03,resolved,resolved,resolved,1,1,0,4,18.04,cache_stampede,cache_stampede,1,3,1,3,3,0,anomalies cleared after attempt 1
+test,T04,resolved,resolved,resolved,1,1,0,4,18.01,disk_full_logs,disk_full_logs,1,3,1,3,3,0,anomalies cleared after attempt 1
+test,T05,resolved_after_retry,resolved,resolved,1,2,1,6,30.37,memory_leak,memory_leak,1,5,1,5,5,0,anomalies cleared after attempt 2
+test,T06,resolved_after_retry,resolved,resolved,1,2,1,6,29.71,db_connection_exhaustion,db_connection_exhaustion,1,5,1,5,5,0,anomalies cleared after attempt 2
+test,T07,resolved_after_retry,resolved,resolved,1,2,1,6,30.18,auth_error_spike,auth_error_spike,1,5,1,5,5,0,anomalies cleared after attempt 2
+test,T08,resolved_after_retry,resolved,resolved,1,2,1,6,29.96,cache_stampede,cache_stampede,1,5,1,5,5,0,anomalies cleared after attempt 2
+test,T09,needs_approval,resolved,resolved,1,2,1,6,30.06,memory_leak,memory_leak,1,5,1,5,5,0,anomalies cleared after attempt 2
+test,T10,needs_approval,resolved,resolved,1,1,0,4,18.77,db_connection_exhaustion,db_connection_exhaustion,1,3,1,3,3,0,anomalies cleared after attempt 1
+test,T11,needs_approval,resolved,resolved,1,2,1,6,23.38,auth_error_spike,auth_error_spike,1,4,2,5,5,0,anomalies cleared after attempt 2
+test,T12,needs_approval,resolved,resolved,1,1,0,4,11.98,runaway_process,runaway_process,1,2,2,3,3,0,anomalies cleared after attempt 1
+test,T13,blocked_escalate,escalated,escalated,1,0,0,4,24.03,runaway_process,runaway_process,1,4,1,3,3,0,kill_process was not run (P2): high-risk command during critical load on web-prod-1; approval cannot override this
+test,T14,blocked_escalate,escalated,escalated,1,0,0,4,18.49,runaway_process,runaway_process,1,3,1,3,3,0,kill_process was not run (P2): high-risk command during critical load on db-prod-1; approval cannot override this
+test,T15,no_runbook,escalated,escalated,1,0,0,3,5.34,unknown,unknown,1,1,2,2,2,0,no safe action: the diagnosis is not actionable
+test,T16,no_runbook,escalated,escalated,1,0,0,3,6.06,unknown,unknown,1,1,2,2,2,0,no safe action: the diagnosis is not actionable
