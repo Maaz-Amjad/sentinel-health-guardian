@@ -238,6 +238,22 @@ def test_an_incident_runs_in_the_background_and_resolves(rig) -> None:
         assert c.post("/incidents", headers=HEAD).status_code == 202      # the next one may start
 
 
+def test_the_postmortem_is_served_only_for_a_finished_incident(rig) -> None:
+    with TestClient(rig("D06").app()) as c:
+        incident_id = c.post("/incidents", headers=HEAD).json()["incident_id"]
+        url = f"/incidents/{incident_id}/postmortem"
+        assert c.get(url).status_code == 401
+        wait_for(c, incident_id, PAUSED)
+        assert c.get(url, headers=HEAD).status_code == 409           # still waiting for a human
+        c.post(f"/incidents/{incident_id}/approval", headers=APPROVE, json={"decision": "approve"})
+        wait_for(c, incident_id, FINISHED)
+        report = c.get(url, headers=HEAD)
+        assert report.status_code == 200 and report.headers["content-type"].startswith("text/markdown")
+        assert incident_id in report.text and "kill_process" in report.text and "Synthetic data" in report.text
+        assert "token" not in report.text.lower()
+        assert c.get("/incidents/INC-20260101000000-abcd/postmortem", headers=HEAD).status_code == 404
+
+
 def test_the_logs_of_an_incident_carry_its_id(rig) -> None:
     with TestClient(rig("D01").app()) as c:
         incident_id = c.post("/incidents", headers=HEAD).json()["incident_id"]
