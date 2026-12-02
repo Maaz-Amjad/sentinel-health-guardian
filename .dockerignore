@@ -18,7 +18,6 @@ web/out/
 # Not needed at run time
 tests/
 docs/
-notebooks/
 scripts/
 eval/results/
 *.pdf
