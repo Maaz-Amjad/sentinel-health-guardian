@@ -54,6 +54,13 @@ def test_a_good_answer_is_used_and_prompted_with_the_evidence(tmp_path: Path) ->
     assert "disk_full_logs, memory_leak, unknown" in prompt and "Other server" not in prompt
 
 
+def test_an_explanation_may_name_the_server_being_diagnosed(tmp_path: Path) -> None:
+    """Found in the first live run: correct answers that said "SRV-003 ..." were rejected because the
+    server id was not part of the evidence, so the loop refused to act on a right diagnosis."""
+    out, _ = run(tmp_path, reply(root_cause="SRV-003 (web-prod-2) has a full disk at 95.5 percent."))
+    assert out["source"] == "model" and out["actionable"] is True and out["problems"] == []
+
+
 @pytest.mark.parametrize("bad, fragment", [
     ({"category": "network_packet_loss"}, "category not allowed"),
     ({"cited_passages": ["made-up#id"]}, "passage not retrieved"),
