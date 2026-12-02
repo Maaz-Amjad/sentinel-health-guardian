@@ -190,6 +190,16 @@ def test_an_incident_runs_in_the_background_and_resolves(rig) -> None:
         assert c.post("/incidents", headers=HEAD).status_code == 202      # the next one may start
 
 
+def test_the_logs_of_an_incident_carry_its_id(rig) -> None:
+    with TestClient(rig("D01").app()) as c:
+        incident_id = c.post("/incidents", headers=HEAD).json()["incident_id"]
+        wait_for(c, incident_id, FINISHED)
+    lines = [json.loads(l) for l in Path(os.environ["SENTINEL_LOG_PATH"]).read_text(encoding="utf-8").splitlines()]
+    mine = {l["event"] for l in lines if l.get("incident_id") == incident_id}
+    assert {"incident_finished", "llm_call"} <= mine, mine
+    assert all(l["request_id"] for l in lines if l.get("incident_id") == incident_id)
+
+
 def test_only_one_incident_at_a_time(rig) -> None:
     with TestClient(rig("D01", delay=0.3).app()) as c:
         first = c.post("/incidents", headers=HEAD).json()["incident_id"]
@@ -309,6 +319,32 @@ def test_chat_endpoint_and_stream(rig) -> None:
             events = [json.loads(line) for line in r.iter_lines() if line]
         assert [e["event"] for e in events] == ["start", "route", "tool_result", "answer", "done"]
         assert events[1]["tool"] == "get_system_logs" and events[-1]["llm_calls"] <= 3
+
+
+# --- the dashboard ---------------------------------------------------------------------------
+def test_the_api_serves_a_built_dashboard_and_its_routes_still_win(rig) -> None:
+    r = rig()
+    page = r.w.root / "web" / "out"
+    (page / "replays").mkdir(parents=True)
+    (page / "index.html").write_text("<html><title>Sentinel dashboard</title></html>", encoding="utf-8")
+    (page / "replays" / "index.json").write_text('{"recordings": []}', encoding="utf-8")
+    with TestClient(r.app()) as c:
+        assert "Sentinel dashboard" in c.get("/").text and c.get("/replays/index.json").json() == {"recordings": []}
+        assert c.get("/health").json() == {"status": "ok"}                     # API routes are not shadowed
+        assert c.post("/incidents").status_code == 401                         # and stay protected
+        assert c.get("/..%2f..%2fconfig.yaml").status_code in (404, 400)       # no way out of the folder
+
+
+def test_the_real_built_dashboard_is_complete() -> None:
+    from src import ROOT
+
+    out = ROOT / "web" / "out"
+    if not (out / "index.html").exists():
+        pytest.skip("dashboard not built (run: npm run build in web/)")
+    html = (out / "index.html").read_text(encoding="utf-8")
+    assert "Sentinel" in html and "Recorded replays" in html and "Live incidents" in html
+    assert isinstance(json.loads((out / "replays" / "index.json").read_text(encoding="utf-8"))["recordings"], list)
+    assert list((out / "_next" / "static").rglob("*.js"))
 
 
 # --- admin -----------------------------------------------------------------------------------
