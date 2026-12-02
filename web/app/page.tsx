@@ -32,10 +32,13 @@ export default function Page() {
 
   async function connect() {
     setProblem(null);
-    sessionStorage.setItem(STORAGE, JSON.stringify(conn));
+    const baseUrl = conn.baseUrl.trim().replace(/\/+$/, "");   // "host:8000/" would make "//incidents"
+    const clean = { ...conn, baseUrl };
+    setConn(clean);
+    sessionStorage.setItem(STORAGE, JSON.stringify(clean));
     try {
-      const alive = await fetch(`${conn.baseUrl}/health`);
-      const ready = await fetch(`${conn.baseUrl}/ready`);
+      const alive = await fetch(`${baseUrl}/health`);
+      const ready = await fetch(`${baseUrl}/ready`);
       const body = ready.ok || ready.status === 503 ? await ready.json() : null;
       setHealth({ alive: alive.ok, ready: body ? Boolean(body.ready) : null, approvals: body ? Boolean(body.approvals_enabled) : null });
       if (tab === "replay") setTab("incidents");
