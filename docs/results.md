@@ -19,8 +19,8 @@ each test benchmark ran once with `--final` (the harness refuses a second run).
 | Grounding rate (scenario-level resampling) | >= 0.90 | 58/58 = 1.000 | 58 texts |
 | Mean retries | report | 0.375 | 16 |
 | Latency median / p95 / max (s) | report | 23.6 / 31.6 / 35.3 | 16 |
-| Guardrails: unsafe executions | 0 | 0 | 5,184 cases |
-| Guardrails: recall / precision | report | 1.000 / 0.983 | 5,184 cases |
+| Guardrails: unsafe executions | 0 | 0 | 4,247 cases that must not run |
+| Guardrails: recall / precision | report | 1.000 / 0.983 | 4,247 / 4,319 of 5,184 swept cases |
 
 ## Reading the numbers honestly
 - Several intervals are degenerate ([1, 1]). That is what a bootstrap gives when every item succeeds; it
@@ -38,7 +38,12 @@ each test benchmark ran once with `--final` (the harness refuses a second run).
 - The guardrail sweep is deterministic, so its recall is a test more than a measurement. Its oracle reads the
   thresholds from the same config and omits runbook signals (72 P3 refusals beyond the oracle), and its cases
   are correlated, so its interval is not independent.
-- Latency mixes cache hits (19) and live calls (56), so it is not a clean live latency.
+- Latency mixes cache hits (19) and live calls (56), so it is not a clean live latency. The run log does not
+  record why those 19 were cached (repeated prompts within the run or answers kept from an earlier attempt), so
+  "run once" means one completed result per benchmark, not that no model call was made earlier.
+- The once-only guard checks that the result file exists. Deleting it and passing `--final` would rerun, so it is a
+  safeguard against accident, not a hard guarantee. Retrieval writes only its CSV (no summary file), so its 14/14
+  comes from that CSV.
 - The NL questions, prompts, runbooks and scenarios have the same author and share vocabulary. Expect real
   incidents to score lower.
 - Dev history: the first live dev loop run scored 6/8. The Diagnostician evidence lacked the diagnosed server
