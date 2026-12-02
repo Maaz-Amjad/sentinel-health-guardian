@@ -307,7 +307,7 @@ and rename, and is rebuilt (never an error) if damaged or of the wrong width.
 | `POST /incidents`, `GET /incidents/{id}` | start (202, runs in the background) and inspect a loop; one incident at a time |
 | `POST /incidents/{id}/resume` | continue an incident that stopped (never approves anything) |
 | `POST /incidents/{id}/approval` | approve or reject (approver key) |
-| `GET /incidents/{id}/postmortem` | generated report (Phase 9) |
+| `GET /incidents/{id}/postmortem` | markdown report built from the recorded state by `src/postmortem.py` (no model call); 409 until the incident has ended |
 | `POST /query` | NL2SQL |
 | `POST /chat`, `POST /chat/stream` | chat; the stream is NDJSON events: start, route, tool_result, answer, done |
 | `GET /admin/scenarios`, `POST /admin/scenarios/{id}` | demo only: set up a simulated outage (approver key; off unless `api.enable_admin`; dev scenarios only) |
