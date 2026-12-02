@@ -28,6 +28,16 @@ self-healing loop, one MCP gateway and Python guardrails.
 Everything here is a recording of a **simulated outage on synthetic data**, replayed from the model
 cache (gemini-3.5-flash-lite, seed 42, temperature 0). No command touches a real system. The live
 mode needs the API running locally and is not available in this Space.
+
+## What to look at
+- **D03** resolved after retry: the first fix does not clear the anomaly, verification fails, the second attempt works.
+- **D06** needs approval: a human decision is recorded before the simulated command runs.
+- **D07** blocked and escalated: the command policy refuses a high-risk command during critical load.
+- **D08** no runbook: Sentinel says so and escalates instead of guessing.
+
+## Run it yourself
+The project runs with one `uvicorn` command from a Python 3.12 virtual environment, or with `docker compose up`.
+Keys come from your own `.env`; none are stored in the image or in this Space.
 """
 
 

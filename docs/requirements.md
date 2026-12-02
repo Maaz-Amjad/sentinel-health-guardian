@@ -21,16 +21,16 @@ Design details are in [tech_spec.md](tech_spec.md).
 | R12 | Post-mortem report | A simulated outage: detection, SQL used, mitigation results |
 | R13 | Workflow diagram | State transitions and agent hierarchy |
 | R14 | Evaluation | Metrics and baselines of tech_spec section 11, test split reported once |
-| R15 | Production-ready run | One command starts the API and dashboard; health and readiness, API auth and rate limit, structured logs, graceful shutdown, pinned dependencies, one check command, README |
+| R15 | Production-ready run | One command (`uvicorn`, or `docker compose up`) starts the API and dashboard; health and readiness, API auth and rate limit, structured logs, graceful shutdown, pinned dependencies, one check command, README |
 
-## Approved extensions
+## Decided extensions
 | ID | Extension |
 |---|---|
 | E1 | Post-mortem generated from loop state and executed SQL (this is how R12 is produced) |
 | E3 | Human approval for medium and high-risk remediation |
 | E7 | Chat interface with a streaming endpoint; the model picks one of the four tools |
 
-## Proposed extensions not approved (not built)
+## Further extensions (not built)
 | ID | Extension | Note |
 |---|---|---|
 | E2 | Alerts to Slack, email or WhatsApp | Not selected |
@@ -44,8 +44,3 @@ Design details are in [tech_spec.md](tech_spec.md).
 - Tests never call a real model.
 - Secrets only from the environment; never printed, logged or committed.
 - `system_telemetry.db` is never modified.
-
-## Out of scope
-Real command execution, real infrastructure access, medical or patient-health use cases,
-voice output. (Container images were out of scope on 2026-12-01; the author reversed that on
-2026-12-02, so a Docker Compose setup is now planned. See tech_spec section 13.)

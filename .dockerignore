@@ -1,0 +1,26 @@
+# Secrets and local state never enter the image
+.env
+.env.*
+.venv/
+.git/
+.claude/
+sessions/
+artifacts/
+
+# Build output and caches
+web/node_modules/
+web/.next/
+web/out/
+**/__pycache__/
+.pytest_cache/
+*.pyc
+
+# Not needed at run time
+tests/
+docs/
+notebooks/
+scripts/
+eval/results/
+*.pdf
+*.md
+requirements.txt

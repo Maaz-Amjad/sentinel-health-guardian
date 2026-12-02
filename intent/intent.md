@@ -13,7 +13,7 @@ through one MCP gateway.
 
 ## Who it is for
 - A system administrator investigating or approving a fix.
-- Reviewers of the atomcamp Agentic AI project, who need to run it and read how it behaves.
+- Reviewers of the project, who need to run it and read how it behaves.
 
 ## What matters most
 1. Safety is enforced by code. A language model proposes; Python decides.

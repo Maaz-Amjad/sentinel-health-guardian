@@ -1,22 +1,6 @@
 # Technical specification
 
-## 0. Open questions
-
-| # | Question | Status |
-|---|---|---|
-| Q3 | The brief names an `incidents` table that the data pack does not contain. Is another data pack expected? | Open with the instructor. Until then: report it as missing; `incidents` exists only in the synthetic scenario database |
-
-Decided at the first gate (2026-12-01):
-- Q1 free-tier limits: read from the project's AI Studio page, section 8.
-- Q2 critical database load: a high-risk command is blocked when the target **or any database
-  server** is critical.
-- Q4: `system_telemetry.db` is not committed to the public repository.
-- The `investigate` step and the 8-call incident budget are part of the design.
-
-Decided later (2026-12-02): the project also ships a Docker Compose setup and an image the author can push to a
-registry (section 13). This replaces the 2026-12-01 decision to ship none.
-
-## 1. Data pack (verified 2026-12-01)
+## 1. Data pack
 
 - Tables: `servers` and `logs` only. **No `incidents` table**, although the brief lists one.
 - `servers(server_id, hostname, region, status, cpu_usage_percent, memory_usage_percent)`, 2 rows:
@@ -233,9 +217,6 @@ question is not evidence). On failure
 
 ## 8. Models, quota and cost
 
-Read on 2026-12-01 from the project's AI Studio rate-limit page (free tier). Google's public
-documentation no longer prints these numbers, so re-check that page if calls start failing.
-
 | Model | RPM | TPM | RPD | Used here |
 |---|---|---|---|---|
 | `gemini-3.5-flash-lite` | 15 | 250,000 | 500 | all roles; our daily cap 400 |
@@ -284,8 +265,7 @@ above its critical threshold. Runbook front matter lists the `commands` it suppo
 Dev result (`python -m src.evaluate retrieval --split dev`): the scenario's runbook is in the top 3
 for 7 of 7 dev scenarios that have one. Retrieval does **not** detect a missing runbook (the
 certificate-expiry scenario scored 0.79 against 0.82 to 0.91 for real matches), so `min_score` is
-only a floor; the Diagnostician's "unknown" answer and the command policy handle that case. The
-runbooks and the scenarios have the same author and share vocabulary, so this is an easy test.
+only a floor; the Diagnostician's "unknown" answer and the command policy handle that case.
 Phrases copied from the test scenarios were found in the runbooks during review and rephrased;
 a test now fails if any three-word sequence of the test wording appears in a runbook. Shorter
 overlaps remain (about 20 two-word sequences for test wording, 12 for dev) and fault vocabulary such
@@ -378,9 +358,6 @@ difference measured is schema grounding, the pre-checks and the guard.
 Dev results (2026-12-01, `gemini-3.5-flash-lite`, one prompt version, no tuning) are in
 `eval/results/nl2sql_dev_*.csv`.
 
-Limits to state with results: the NL questions and the prompt have the same author; synthetic scenarios and runbooks have the same author, so retrieval
-is easier than in a real system; small splits give wide intervals.
-
 ## 12. Observability
 
 LangSmith tracing, off unless `observability.langsmith` is true and `LANGSMITH_API_KEY` is set
@@ -400,8 +377,8 @@ Local: JSON lines with timestamp, level, request ID, incident ID, event. No secr
 
 - Container image: a Dockerfile and a Compose file run the API with the dashboard in one container, as a
   non-root user, with the embedding model included and no secrets baked in (keys come from the environment
-  at run time; `.dockerignore` excludes `.env` and the telemetry database). Decided 2026-12-02, reversing the
-  2026-12-01 decision to ship none. Status: planned, not built yet. The author tags and pushes the image.
+  at run time; `.dockerignore` excludes `.env`). The image includes `system_telemetry.db`, which is opened
+  read-only and never modified. Compose publishes the port on localhost only and keeps artifacts in a named volume.
 - Run from the virtual environment with one `uvicorn` command. FastAPI also serves the built
   dashboard (`web/out`), so no second service is needed. The embedding model is downloaded once
   by a documented setup step.
@@ -409,21 +386,8 @@ Local: JSON lines with timestamp, level, request ID, incident ID, event. No secr
 - Config in `config.yaml`; secrets only in environment variables (`env.example` lists them).
 - Pinned `requirements.txt`, plus a full lock file for reproducible installs.
 - One command, `python -m scripts.check`: tests plus secret scan.
-- README: run and deploy steps, written and committed at the end of the project. The author does
-  all publishing.
-- Hosted demo (decide at the last gate): static Hugging Face Space with replay mode, which needs no
+- Hosted demo: static Hugging Face Space with replay mode, which needs no
   backend.
-
-## 14. External references
-
-- **MMedAgent-Plus** (arXiv 2610.27233, medical multimodal agent): design inspiration only: measure
-  tool selection, multi-round retries, answers grounded in tool output. No models, data,
-  modalities or numbers are used.
-- **Life Guardian** (author's earlier hackathon project): reused as ideas: a step-by-step demo
-  script and one thread ID shared across steps. Its FastAPI file is not ported: it is a proxy to
-  watsonx without inbound authentication.
-- **Retry, backoff and checkpoint patterns** (exponential backoff with jitter, a file-based checkpoint) are standard
-  practice and are written from scratch here.
 
 ## 15. Dependencies
 

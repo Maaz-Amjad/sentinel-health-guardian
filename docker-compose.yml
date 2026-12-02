@@ -1,0 +1,20 @@
+# Run: docker compose up --build        (API and dashboard on http://localhost:8000, ready after about two minutes)
+# Keys come from your own .env file (copy env.example); nothing secret is stored in the image.
+services:
+  sentinel:
+    image: sentinel-health-guardian:latest
+    build: .
+    ports:
+      - "127.0.0.1:8000:8000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      SENTINEL_DATA_SOURCE: ${SENTINEL_DATA_SOURCE:-provided}   # provided | scenario
+      SENTINEL_OFFLINE: ${SENTINEL_OFFLINE:-0}                  # 1 = cache-only model calls
+    volumes:
+      - sentinel-artifacts:/app/artifacts                       # model cache, checkpoints, logs, built data
+    restart: unless-stopped
+
+volumes:
+  sentinel-artifacts:

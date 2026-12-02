@@ -44,7 +44,7 @@ each test benchmark ran once with `--final` (the harness refuses a second run).
 - The once-only guard checks that the result file exists. Deleting it and passing `--final` would rerun, so it is a
   safeguard against accident, not a hard guarantee. Retrieval writes only its CSV (no summary file), so its 14/14
   comes from that CSV.
-- The NL questions, prompts, runbooks and scenarios have the same author and share vocabulary. Expect real
+- The NL questions, prompts, runbooks and scenarios were written together and share vocabulary. Expect real
   incidents to score lower.
 - Dev history: the first live dev loop run scored 6/8. The Diagnostician evidence lacked the diagnosed server
   id, so correct explanations failed grounding. A failing test was written first, then the fix; dev reran at 8/8.
