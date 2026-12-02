@@ -1,1 +1,24 @@
-{ "recordings": [] }
+{
+  "recordings": [
+    {
+      "name": "d01-resolved",
+      "title": "D01: disk full logs (resolved)"
+    },
+    {
+      "name": "d03-resolved-after-retry",
+      "title": "D03: memory leak (resolved after retry)"
+    },
+    {
+      "name": "d06-needs-approval",
+      "title": "D06: runaway process (needs approval)"
+    },
+    {
+      "name": "d07-blocked-escalate",
+      "title": "D07: runaway process (blocked escalate)"
+    },
+    {
+      "name": "d08-no-runbook",
+      "title": "D08: certificate expiry (no runbook)"
+    }
+  ]
+}

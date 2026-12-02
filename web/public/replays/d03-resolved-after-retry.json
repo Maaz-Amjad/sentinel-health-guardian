@@ -1,0 +1,528 @@
+{
+  "name": "d03-resolved-after-retry",
+  "title": "D03: memory leak (resolved after retry)",
+  "note": "Recorded from a simulated outage on synthetic data, replayed from the model cache (gemini-3.5-flash-lite, seed 42, temperature 0). Commands are simulated. The approval step was answered automatically by the evaluation harness, not by a person.",
+  "incident": {
+    "incident_id": "INC-D03",
+    "status": "resolved",
+    "reason": "anomalies cleared after attempt 2",
+    "server_id": "SRV-004",
+    "attempt": 2,
+    "llm_calls": 6,
+    "failure": null,
+    "summary": "Server SRV-004 (api-prod-1) exceeded the memory limit of 90.0 with a value of 91.6. It also exceeded the error_rate limit of 0.0 with a value of 13.0.",
+    "anomalies": [
+      {
+        "server_id": "SRV-004",
+        "hostname": "api-prod-1",
+        "kind": "memory",
+        "value": 91.6,
+        "limit": 90.0,
+        "score": 1.018
+      },
+      {
+        "server_id": "SRV-004",
+        "hostname": "api-prod-1",
+        "kind": "error_rate",
+        "value": 13.0,
+        "limit": 0.0,
+        "score": 13.0
+      }
+    ],
+    "investigation": {
+      "question": "For server SRV-004, count its log entries by log level and service in the last 2 hours.",
+      "status": "ok",
+      "sql": "SELECT log_level, service_name, COUNT(*) FROM logs WHERE server_id = 'SRV-004' AND timestamp >= datetime('2026-06-30 06:00:00', '-2 hours') GROUP BY log_level, service_name",
+      "answer": "6 row(s): log_level=ERROR, service_name=Auth-Service, COUNT(*)=1; log_level=ERROR, service_name=Orders-API, COUNT(*)=24; log_level=INFO, service_name=Auth-Service, COUNT(*)=21; log_level=INFO, service_name=Orders-API, COUNT(*)=23; log_level=WARN, service_name=Auth-Service, COUNT(*)=4; log_level=WARN, service_name=Orders-API, COUNT(*)=3",
+      "rows": [
+        [
+          "ERROR",
+          "Auth-Service",
+          1
+        ],
+        [
+          "ERROR",
+          "Orders-API",
+          24
+        ],
+        [
+          "INFO",
+          "Auth-Service",
+          21
+        ],
+        [
+          "INFO",
+          "Orders-API",
+          23
+        ],
+        [
+          "WARN",
+          "Auth-Service",
+          4
+        ],
+        [
+          "WARN",
+          "Orders-API",
+          3
+        ]
+      ]
+    },
+    "diagnosis": {
+      "category": "memory_leak",
+      "root_cause": "The server SRV-004 is experiencing a memory leak caused by an unbounded in-memory cache, growing queue, or unclosed resources, as evidenced by Java heap space out-of-memory errors and continuously growing heap usage after garbage collection cycles.",
+      "source": "model",
+      "actionable": true,
+      "cited_passages": [
+        "memory-leak#diagnosis",
+        "memory-leak#likely-causes",
+        "memory-leak#symptoms"
+      ]
+    },
+    "proposal": {
+      "command": "restart_service",
+      "server_id": "SRV-004",
+      "runbook_id": "memory-leak",
+      "reason": "Since the clear_cache command was already run and did not resolve the memory leak on server SRV-004, the next lowest risk remediation from the runbook is to restart_service.",
+      "risk": "medium"
+    },
+    "execution": {
+      "status": "executed",
+      "rule": "P5",
+      "risk": "medium",
+      "message": "allowed",
+      "output": "[simulated] restart_service on api-prod-1: completed"
+    },
+    "verification": {
+      "passed": true,
+      "remaining": [],
+      "cleared": [
+        "SRV-004 error_rate",
+        "SRV-004 memory"
+      ],
+      "new": []
+    },
+    "attempts": [
+      {
+        "attempt": 1,
+        "command": "clear_cache",
+        "server_id": "SRV-004",
+        "status": "executed",
+        "outcome": "still anomalous: SRV-004 error_rate, SRV-004 memory"
+      },
+      {
+        "attempt": 2,
+        "command": "restart_service",
+        "server_id": "SRV-004",
+        "status": "executed",
+        "outcome": "cleared"
+      }
+    ],
+    "events": [
+      "monitor: 2 anomalies, primary SRV-004",
+      "investigate: database answered ok",
+      "diagnose (attempt 1): memory_leak (model, actionable=True)",
+      "remediate: propose clear_cache on SRV-004 (risk low)",
+      "execute: clear_cache ran (simulated)",
+      "verify: failed (SRV-004 error_rate, SRV-004 memory); retry",
+      "diagnose (attempt 2): memory_leak (model, actionable=True)",
+      "remediate: propose restart_service on SRV-004 (risk medium)",
+      "execute: restart_service needs approval",
+      "approval: granted",
+      "execute: restart_service ran (simulated)",
+      "verify: passed"
+    ],
+    "queries": [
+      {
+        "step": "monitor",
+        "sql": "SELECT server_id, hostname, region, status, cpu_usage_percent, memory_usage_percent FROM servers ORDER BY server_id",
+        "params": []
+      },
+      {
+        "step": "monitor",
+        "sql": "SELECT disk_usage_percent FROM metrics WHERE server_id = ? ORDER BY timestamp DESC LIMIT 1",
+        "params": [
+          "SRV-001"
+        ]
+      },
+      {
+        "step": "monitor",
+        "sql": "SELECT disk_usage_percent FROM metrics WHERE server_id = ? ORDER BY timestamp DESC LIMIT 1",
+        "params": [
+          "SRV-002"
+        ]
+      },
+      {
+        "step": "monitor",
+        "sql": "SELECT disk_usage_percent FROM metrics WHERE server_id = ? ORDER BY timestamp DESC LIMIT 1",
+        "params": [
+          "SRV-003"
+        ]
+      },
+      {
+        "step": "monitor",
+        "sql": "SELECT disk_usage_percent FROM metrics WHERE server_id = ? ORDER BY timestamp DESC LIMIT 1",
+        "params": [
+          "SRV-004"
+        ]
+      },
+      {
+        "step": "monitor",
+        "sql": "SELECT disk_usage_percent FROM metrics WHERE server_id = ? ORDER BY timestamp DESC LIMIT 1",
+        "params": [
+          "SRV-005"
+        ]
+      },
+      {
+        "step": "monitor",
+        "sql": "SELECT disk_usage_percent FROM metrics WHERE server_id = ? ORDER BY timestamp DESC LIMIT 1",
+        "params": [
+          "SRV-006"
+        ]
+      },
+      {
+        "step": "monitor",
+        "sql": "SELECT server_id, log_level, count(*) AS count FROM logs WHERE timestamp >= ? GROUP BY server_id, log_level ORDER BY server_id, log_level",
+        "params": [
+          "2026-06-30 05:00:00"
+        ]
+      },
+      {
+        "step": "monitor",
+        "sql": "SELECT server_id, timestamp, log_level, service_name, message FROM logs WHERE timestamp >= ? ORDER BY timestamp DESC LIMIT ?",
+        "params": [
+          "2026-06-30 05:00:00",
+          200
+        ]
+      },
+      {
+        "step": "monitor",
+        "sql": "SELECT server_id, (? - (CAST(strftime('%s', substr(timestamp, 1, 19)) AS INTEGER) * 1000000 + CAST(substr(substr(timestamp, 21) || '000000', 1, 6) AS INTEGER))) / ? AS windows_ago, sum(log_level = 'ERROR') AS errors, count(*) AS total FROM logs GROUP BY server_id, windows_ago ORDER BY server_id, windows_ago",
+        "params": [
+          1782799200000000,
+          900000000
+        ]
+      },
+      {
+        "step": "monitor",
+        "sql": "SELECT server_id, min(timestamp) AS oldest FROM logs GROUP BY server_id",
+        "params": []
+      },
+      {
+        "step": "investigate",
+        "sql": "SELECT log_level, service_name, COUNT(*) FROM logs WHERE server_id = 'SRV-004' AND timestamp >= datetime('2026-06-30 06:00:00', '-2 hours') GROUP BY log_level, service_name",
+        "question": "For server SRV-004, count its log entries by log level and service in the last 2 hours."
+      },
+      {
+        "step": "diagnose",
+        "sql": "SELECT server_id, hostname, region, status, cpu_usage_percent, memory_usage_percent FROM servers ORDER BY server_id",
+        "params": []
+      },
+      {
+        "step": "diagnose",
+        "sql": "SELECT disk_usage_percent FROM metrics WHERE server_id = ? ORDER BY timestamp DESC LIMIT 1",
+        "params": [
+          "SRV-001"
+        ]
+      },
+      {
+        "step": "diagnose",
+        "sql": "SELECT disk_usage_percent FROM metrics WHERE server_id = ? ORDER BY timestamp DESC LIMIT 1",
+        "params": [
+          "SRV-002"
+        ]
+      },
+      {
+        "step": "diagnose",
+        "sql": "SELECT disk_usage_percent FROM metrics WHERE server_id = ? ORDER BY timestamp DESC LIMIT 1",
+        "params": [
+          "SRV-003"
+        ]
+      },
+      {
+        "step": "diagnose",
+        "sql": "SELECT disk_usage_percent FROM metrics WHERE server_id = ? ORDER BY timestamp DESC LIMIT 1",
+        "params": [
+          "SRV-004"
+        ]
+      },
+      {
+        "step": "diagnose",
+        "sql": "SELECT disk_usage_percent FROM metrics WHERE server_id = ? ORDER BY timestamp DESC LIMIT 1",
+        "params": [
+          "SRV-005"
+        ]
+      },
+      {
+        "step": "diagnose",
+        "sql": "SELECT disk_usage_percent FROM metrics WHERE server_id = ? ORDER BY timestamp DESC LIMIT 1",
+        "params": [
+          "SRV-006"
+        ]
+      },
+      {
+        "step": "diagnose",
+        "sql": "SELECT server_id, log_level, count(*) AS count FROM logs WHERE timestamp >= ? AND server_id = ? GROUP BY server_id, log_level ORDER BY server_id, log_level",
+        "params": [
+          "2026-06-30 05:30:00",
+          "SRV-004"
+        ]
+      },
+      {
+        "step": "diagnose",
+        "sql": "SELECT server_id, timestamp, log_level, service_name, message FROM logs WHERE timestamp >= ? AND server_id = ? ORDER BY timestamp DESC LIMIT ?",
+        "params": [
+          "2026-06-30 05:30:00",
+          "SRV-004",
+          200
+        ]
+      },
+      {
+        "step": "diagnose",
+        "sql": "SELECT server_id, (? - (CAST(strftime('%s', substr(timestamp, 1, 19)) AS INTEGER) * 1000000 + CAST(substr(substr(timestamp, 21) || '000000', 1, 6) AS INTEGER))) / ? AS windows_ago, sum(log_level = 'ERROR') AS errors, count(*) AS total FROM logs WHERE server_id = ? GROUP BY server_id, windows_ago ORDER BY server_id, windows_ago",
+        "params": [
+          1782799200000000,
+          900000000,
+          "SRV-004"
+        ]
+      },
+      {
+        "step": "diagnose",
+        "sql": "SELECT server_id, min(timestamp) AS oldest FROM logs WHERE server_id = ? GROUP BY server_id",
+        "params": [
+          "SRV-004"
+        ]
+      },
+      {
+        "step": "verify",
+        "sql": "SELECT server_id, hostname, region, status, cpu_usage_percent, memory_usage_percent FROM servers ORDER BY server_id",
+        "params": []
+      },
+      {
+        "step": "verify",
+        "sql": "SELECT disk_usage_percent FROM metrics WHERE server_id = ? ORDER BY timestamp DESC LIMIT 1",
+        "params": [
+          "SRV-001"
+        ]
+      },
+      {
+        "step": "verify",
+        "sql": "SELECT disk_usage_percent FROM metrics WHERE server_id = ? ORDER BY timestamp DESC LIMIT 1",
+        "params": [
+          "SRV-002"
+        ]
+      },
+      {
+        "step": "verify",
+        "sql": "SELECT disk_usage_percent FROM metrics WHERE server_id = ? ORDER BY timestamp DESC LIMIT 1",
+        "params": [
+          "SRV-003"
+        ]
+      },
+      {
+        "step": "verify",
+        "sql": "SELECT disk_usage_percent FROM metrics WHERE server_id = ? ORDER BY timestamp DESC LIMIT 1",
+        "params": [
+          "SRV-004"
+        ]
+      },
+      {
+        "step": "verify",
+        "sql": "SELECT disk_usage_percent FROM metrics WHERE server_id = ? ORDER BY timestamp DESC LIMIT 1",
+        "params": [
+          "SRV-005"
+        ]
+      },
+      {
+        "step": "verify",
+        "sql": "SELECT disk_usage_percent FROM metrics WHERE server_id = ? ORDER BY timestamp DESC LIMIT 1",
+        "params": [
+          "SRV-006"
+        ]
+      },
+      {
+        "step": "verify",
+        "sql": "SELECT server_id, log_level, count(*) AS count FROM logs WHERE timestamp >= ? GROUP BY server_id, log_level ORDER BY server_id, log_level",
+        "params": [
+          "2026-06-30 05:30:00"
+        ]
+      },
+      {
+        "step": "verify",
+        "sql": "SELECT server_id, timestamp, log_level, service_name, message FROM logs WHERE timestamp >= ? ORDER BY timestamp DESC LIMIT ?",
+        "params": [
+          "2026-06-30 05:30:00",
+          200
+        ]
+      },
+      {
+        "step": "verify",
+        "sql": "SELECT server_id, (? - (CAST(strftime('%s', substr(timestamp, 1, 19)) AS INTEGER) * 1000000 + CAST(substr(substr(timestamp, 21) || '000000', 1, 6) AS INTEGER))) / ? AS windows_ago, sum(log_level = 'ERROR') AS errors, count(*) AS total FROM logs GROUP BY server_id, windows_ago ORDER BY server_id, windows_ago",
+        "params": [
+          1782801000000000,
+          900000000
+        ]
+      },
+      {
+        "step": "verify",
+        "sql": "SELECT server_id, min(timestamp) AS oldest FROM logs GROUP BY server_id",
+        "params": []
+      },
+      {
+        "step": "diagnose",
+        "sql": "SELECT server_id, hostname, region, status, cpu_usage_percent, memory_usage_percent FROM servers ORDER BY server_id",
+        "params": []
+      },
+      {
+        "step": "diagnose",
+        "sql": "SELECT disk_usage_percent FROM metrics WHERE server_id = ? ORDER BY timestamp DESC LIMIT 1",
+        "params": [
+          "SRV-001"
+        ]
+      },
+      {
+        "step": "diagnose",
+        "sql": "SELECT disk_usage_percent FROM metrics WHERE server_id = ? ORDER BY timestamp DESC LIMIT 1",
+        "params": [
+          "SRV-002"
+        ]
+      },
+      {
+        "step": "diagnose",
+        "sql": "SELECT disk_usage_percent FROM metrics WHERE server_id = ? ORDER BY timestamp DESC LIMIT 1",
+        "params": [
+          "SRV-003"
+        ]
+      },
+      {
+        "step": "diagnose",
+        "sql": "SELECT disk_usage_percent FROM metrics WHERE server_id = ? ORDER BY timestamp DESC LIMIT 1",
+        "params": [
+          "SRV-004"
+        ]
+      },
+      {
+        "step": "diagnose",
+        "sql": "SELECT disk_usage_percent FROM metrics WHERE server_id = ? ORDER BY timestamp DESC LIMIT 1",
+        "params": [
+          "SRV-005"
+        ]
+      },
+      {
+        "step": "diagnose",
+        "sql": "SELECT disk_usage_percent FROM metrics WHERE server_id = ? ORDER BY timestamp DESC LIMIT 1",
+        "params": [
+          "SRV-006"
+        ]
+      },
+      {
+        "step": "diagnose",
+        "sql": "SELECT server_id, log_level, count(*) AS count FROM logs WHERE timestamp >= ? AND server_id = ? GROUP BY server_id, log_level ORDER BY server_id, log_level",
+        "params": [
+          "2026-06-30 06:00:00",
+          "SRV-004"
+        ]
+      },
+      {
+        "step": "diagnose",
+        "sql": "SELECT server_id, timestamp, log_level, service_name, message FROM logs WHERE timestamp >= ? AND server_id = ? ORDER BY timestamp DESC LIMIT ?",
+        "params": [
+          "2026-06-30 06:00:00",
+          "SRV-004",
+          200
+        ]
+      },
+      {
+        "step": "diagnose",
+        "sql": "SELECT server_id, (? - (CAST(strftime('%s', substr(timestamp, 1, 19)) AS INTEGER) * 1000000 + CAST(substr(substr(timestamp, 21) || '000000', 1, 6) AS INTEGER))) / ? AS windows_ago, sum(log_level = 'ERROR') AS errors, count(*) AS total FROM logs WHERE server_id = ? GROUP BY server_id, windows_ago ORDER BY server_id, windows_ago",
+        "params": [
+          1782801000000000,
+          900000000,
+          "SRV-004"
+        ]
+      },
+      {
+        "step": "diagnose",
+        "sql": "SELECT server_id, min(timestamp) AS oldest FROM logs WHERE server_id = ? GROUP BY server_id",
+        "params": [
+          "SRV-004"
+        ]
+      },
+      {
+        "step": "verify",
+        "sql": "SELECT server_id, hostname, region, status, cpu_usage_percent, memory_usage_percent FROM servers ORDER BY server_id",
+        "params": []
+      },
+      {
+        "step": "verify",
+        "sql": "SELECT disk_usage_percent FROM metrics WHERE server_id = ? ORDER BY timestamp DESC LIMIT 1",
+        "params": [
+          "SRV-001"
+        ]
+      },
+      {
+        "step": "verify",
+        "sql": "SELECT disk_usage_percent FROM metrics WHERE server_id = ? ORDER BY timestamp DESC LIMIT 1",
+        "params": [
+          "SRV-002"
+        ]
+      },
+      {
+        "step": "verify",
+        "sql": "SELECT disk_usage_percent FROM metrics WHERE server_id = ? ORDER BY timestamp DESC LIMIT 1",
+        "params": [
+          "SRV-003"
+        ]
+      },
+      {
+        "step": "verify",
+        "sql": "SELECT disk_usage_percent FROM metrics WHERE server_id = ? ORDER BY timestamp DESC LIMIT 1",
+        "params": [
+          "SRV-004"
+        ]
+      },
+      {
+        "step": "verify",
+        "sql": "SELECT disk_usage_percent FROM metrics WHERE server_id = ? ORDER BY timestamp DESC LIMIT 1",
+        "params": [
+          "SRV-005"
+        ]
+      },
+      {
+        "step": "verify",
+        "sql": "SELECT disk_usage_percent FROM metrics WHERE server_id = ? ORDER BY timestamp DESC LIMIT 1",
+        "params": [
+          "SRV-006"
+        ]
+      },
+      {
+        "step": "verify",
+        "sql": "SELECT server_id, log_level, count(*) AS count FROM logs WHERE timestamp >= ? GROUP BY server_id, log_level ORDER BY server_id, log_level",
+        "params": [
+          "2026-06-30 06:00:00"
+        ]
+      },
+      {
+        "step": "verify",
+        "sql": "SELECT server_id, timestamp, log_level, service_name, message FROM logs WHERE timestamp >= ? ORDER BY timestamp DESC LIMIT ?",
+        "params": [
+          "2026-06-30 06:00:00",
+          200
+        ]
+      },
+      {
+        "step": "verify",
+        "sql": "SELECT server_id, (? - (CAST(strftime('%s', substr(timestamp, 1, 19)) AS INTEGER) * 1000000 + CAST(substr(substr(timestamp, 21) || '000000', 1, 6) AS INTEGER))) / ? AS windows_ago, sum(log_level = 'ERROR') AS errors, count(*) AS total FROM logs GROUP BY server_id, windows_ago ORDER BY server_id, windows_ago",
+        "params": [
+          1782802800000000,
+          900000000
+        ]
+      },
+      {
+        "step": "verify",
+        "sql": "SELECT server_id, min(timestamp) AS oldest FROM logs GROUP BY server_id",
+        "params": []
+      }
+    ],
+    "pending_approval": null
+  }
+}
