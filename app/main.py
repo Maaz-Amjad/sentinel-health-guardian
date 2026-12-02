@@ -41,7 +41,11 @@ def create_app(config: dict[str, Any] | None = None, root: Path = ROOT, auth: An
                client: LLMClient | None = None, embedder: Any = None) -> FastAPI:
     """gateway_factory, client and embedder are replaced by fakes in tests."""
     config = config or load_config()
-    auth = auth or load_auth()                    # raises ConfigError without proper keys
+    if auth is None:
+        from dotenv import load_dotenv
+
+        load_dotenv(root / ".env")                # keys may live in .env; real environment values win
+        auth = load_auth()                  # raises ConfigError without proper keys
     limiter = RateLimiter(config["api"]["rate_limit_per_minute"])
     failure_limiter = RateLimiter(config["api"]["failed_auth_per_minute"])
     max_body = config["api"]["max_body_bytes"]
