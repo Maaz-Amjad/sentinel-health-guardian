@@ -41,6 +41,9 @@ class Approvals(Protocol):
     def token(self, incident_id: str, command: str, server_id: str) -> str | None:
         """The approval token for exactly this action, or None."""
 
+    def spent(self, incident_id: str, command: str, server_id: str) -> None:
+        """The command ran: the human decision is used up (one decision, one execution)."""
+
 
 @dataclass
 class Deps:
@@ -155,6 +158,7 @@ def build_graph(deps: Deps, checkpointer: Any):
         record = {"status": status, "rule": result.get("rule"), "risk": result.get("risk"),
                   "message": result.get("message"), "output": result.get("output")}
         if status == "executed":
+            deps.approvals.spent(state["incident_id"], proposal["command"], proposal["server_id"])
             attempts = [*state.get("attempts", []), {
                 "attempt": state["attempt"], "command": proposal["command"],
                 "server_id": proposal["server_id"], "status": "executed", "outcome": "not yet verified"}]

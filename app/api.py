@@ -12,6 +12,7 @@ import json
 import math
 import re
 import secrets
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Literal
@@ -52,6 +53,10 @@ class ApiApprovals:
     def decide(self, incident_id: str, command: str, server_id: str, decision: str) -> None:
         self.decisions[(incident_id, command, server_id)] = decision
 
+    def spent(self, incident_id: str, command: str, server_id: str) -> None:
+        """The command ran. The decision cannot authorise a second run."""
+        self.decisions.pop((incident_id, command, server_id), None)
+
 
 @dataclass
 class AppState:
@@ -63,8 +68,9 @@ class AppState:
     auth: Auth
     limiter: RateLimiter
     embedder: Any = None
+    failure_limiter: RateLimiter | None = None                        # wrong keys, per client address
     tasks: dict[str, asyncio.Task] = field(default_factory=dict)      # incidents running right now
-    awaiting: set[str] = field(default_factory=set)                   # incidents paused for approval
+    awaiting: dict[str, float] = field(default_factory=dict)          # paused for approval: since when
     failures: dict[str, str] = field(default_factory=dict)
     ready_cache: tuple[float, dict] | None = None
 
@@ -82,12 +88,22 @@ def _throttle(state: AppState, identity: str) -> None:
         raise HTTPException(429, "too many requests", headers={"Retry-After": str(math.ceil(wait))})
 
 
+def _refuse(state: AppState, request: Request, message: str) -> HTTPException:
+    """401 for a bad key, or 429 once one client address has sent too many bad keys."""
+    if state.failure_limiter is not None:
+        address = request.client.host if request.client else "unknown"
+        wait = state.failure_limiter.hit(f"bad-key:{address}")
+        if wait:
+            return HTTPException(429, "too many failed attempts", headers={"Retry-After": str(math.ceil(wait))})
+    return HTTPException(401, message)
+
+
 async def client_key(request: Request) -> str:
     """Dependency: a valid client key, within its rate limit."""
     state = state_of(request)
     identity = state.auth.check_api(request.headers.get("x-api-key"))
     if identity is None:
-        raise HTTPException(401, "missing or invalid API key")
+        raise _refuse(state, request, "missing or invalid API key")
     _throttle(state, identity)
     return identity
 
@@ -99,7 +115,7 @@ async def approver_key(request: Request) -> str:
         raise HTTPException(503, "approvals are not configured")
     identity = state.auth.check_approver(request.headers.get("x-approver-key"))
     if identity is None:
-        raise HTTPException(401, "missing or invalid approver key")
+        raise _refuse(state, request, "missing or invalid approver key")
     _throttle(state, identity)
     return identity
 
@@ -154,9 +170,9 @@ async def _run(state: AppState, incident_id: str) -> None:
         try:
             final = await run_incident(state.graph, incident_id, state.config, state.approvals)
             if final.get("status") == "awaiting_approval":
-                state.awaiting.add(incident_id)
+                state.awaiting[incident_id] = time.monotonic()
             else:
-                state.awaiting.discard(incident_id)
+                state.awaiting.pop(incident_id, None)
             log_event("incident_finished", status=final.get("status"))
         except asyncio.CancelledError:
             log_event("incident_cancelled", "warning")
@@ -172,7 +188,24 @@ def _launch(state: AppState, incident_id: str) -> None:
     state.tasks[incident_id] = asyncio.create_task(_run(state, incident_id))
 
 
+async def expire_stale(state: AppState) -> None:
+    """End incidents that have waited too long for a human, so a paused one cannot block the system
+    for ever. The decision is then closed: a late approval is refused."""
+    timeout = state.config["api"].get("approval_timeout_seconds", 1800)
+    now = time.monotonic()
+    for incident_id, since in list(state.awaiting.items()):
+        if now - since > timeout and incident_id not in state.tasks:
+            state.awaiting.pop(incident_id, None)
+            await state.graph.aupdate_state(
+                {"configurable": {"thread_id": incident_id}},
+                {"status": "escalated", "reason": "approval timed out: nobody decided in time",
+                 "events": ["approval: timed out"]},
+                as_node="await_approval")
+            log_event("approval_timed_out", "warning", incident=incident_id)
+
+
 async def _load(state: AppState, incident_id: str) -> dict[str, Any]:
+    await expire_stale(state)
     if not INCIDENT_ID.fullmatch(incident_id):
         raise HTTPException(404, "no such incident")
     snapshot = await state.graph.aget_state({"configurable": {"thread_id": incident_id}})
@@ -187,6 +220,7 @@ router = APIRouter()
 @router.post("/incidents", status_code=202)
 async def start_incident(request: Request, _: str = Depends(client_key)) -> dict[str, str]:
     state = state_of(request)
+    await expire_stale(state)
     if state.busy():
         raise HTTPException(409, "an incident is already in progress")
     incident_id = new_incident_id()
@@ -233,7 +267,7 @@ async def decide_approval(incident_id: str, body: ApprovalRequest, request: Requ
         raise HTTPException(503, "approvals are not configured")
     state.approvals.decide(incident_id, proposal["command"], proposal["server_id"],
                            "approved" if body.decision == "approve" else "rejected")
-    state.awaiting.discard(incident_id)
+    state.awaiting.pop(incident_id, None)
     _launch(state, incident_id)
     log_event("approval_decision", incident=incident_id, decision=body.decision, command=proposal["command"],
               server=proposal["server_id"], approver=approver)

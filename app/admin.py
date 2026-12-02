@@ -10,7 +10,7 @@ from __future__ import annotations
 import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from app.api import approver_key, state_of
+from app.api import approver_key, expire_stale, state_of
 from src import ROOT
 from src.data import build_baseline, build_runtime, load_scenarios
 from src.observability import log_event
@@ -42,6 +42,7 @@ async def start_scenario(scenario_id: str, request: Request, approver: str = Dep
     if scenario_id not in scenarios:
         raise HTTPException(404, "unknown scenario")
     state = state_of(request)
+    await expire_stale(state)
     if state.busy():
         raise HTTPException(409, "an incident is in progress")
     config = state.config

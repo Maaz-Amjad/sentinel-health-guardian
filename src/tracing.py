@@ -18,7 +18,7 @@ from src import ROOT, load_config
 
 DEFAULT_PROJECT = "sentinel-health-guardian"
 SECRET = re.compile(r"AIza[0-9A-Za-z_\-]{30,}|lsv2_(?:pt|sk)_[0-9A-Za-z_]{20,}|\b\d{9,}\.[0-9a-f]{16}\.[0-9a-f]{64}\b")
-SECRET_KEYS = re.compile(r"token|api[-_]?key|secret|authorization", re.IGNORECASE)
+SECRET_KEYS = re.compile(r"token|api[-_]?key|secret|authorization|approver", re.IGNORECASE)
 MAX_TEXT = 6000
 
 

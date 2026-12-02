@@ -319,6 +319,12 @@ limit, CORS allowlist, request size limit, no OpenAPI or docs pages. Every respo
 `X-Request-ID` (a valid incoming one is kept); log lines carry the request id and, inside a loop,
 the incident id. Shutdown cancels running incidents; they resume from their checkpoints.
 
+Hardening (Phase 8 review): a request with `Transfer-Encoding` is refused (411) because its size cannot be
+checked first; wrong keys are throttled per client address (`api.failed_auth_per_minute`, 429); responses carry
+`X-Frame-Options: DENY` and `Referrer-Policy: no-referrer`; a human decision is spent when its command runs;
+an incident paused for approval is escalated after `api.approval_timeout_seconds` so it cannot block the
+system for ever.
+
 Start-up takes about a minute: the API and the MCP server process each load the embedding model.
 The data the server reads is `data.source` in the config, or `SENTINEL_DATA_SOURCE`.
 

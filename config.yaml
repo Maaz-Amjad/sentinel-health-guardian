@@ -90,6 +90,8 @@ diagnosis:
 
 api:
   rate_limit_per_minute: 30        # per API key
+  failed_auth_per_minute: 20       # wrong keys, per client address
+  approval_timeout_seconds: 1800   # a paused incident is escalated if nobody decides in time
   max_body_bytes: 65536
   cors_origins: ["http://localhost:3000"]
   enable_admin: false              # scenario control for demos (needs the approver key)

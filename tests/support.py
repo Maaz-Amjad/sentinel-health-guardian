@@ -50,7 +50,10 @@ def scripted_model(categories: dict[str, str]):
 
 
 class AutoApprover:
-    """A human who approves everything."""
+    """A human who approves everything, every time."""
+
+    def spent(self, incident_id: str, command: str, server_id: str) -> None:
+        pass
 
     def status(self, incident_id: str, command: str, server_id: str) -> str:
         return "approved"
@@ -60,6 +63,9 @@ class AutoApprover:
 
 
 class Rejecter:
+    def spent(self, incident_id: str, command: str, server_id: str) -> None:
+        pass
+
     def status(self, incident_id: str, command: str, server_id: str) -> str:
         return "rejected"
 
@@ -75,6 +81,9 @@ class Manual:
 
     def decide(self, incident_id: str, command: str, server_id: str, decision: str) -> None:
         self.decisions[(incident_id, command, server_id)] = decision
+
+    def spent(self, incident_id: str, command: str, server_id: str) -> None:
+        self.decisions.pop((incident_id, command, server_id), None)
 
     def status(self, incident_id: str, command: str, server_id: str) -> str:
         return self.decisions.get((incident_id, command, server_id), "pending")

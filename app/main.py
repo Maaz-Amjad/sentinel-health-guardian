@@ -43,6 +43,7 @@ def create_app(config: dict[str, Any] | None = None, root: Path = ROOT, auth: An
     config = config or load_config()
     auth = auth or load_auth()                    # raises ConfigError without proper keys
     limiter = RateLimiter(config["api"]["rate_limit_per_minute"])
+    failure_limiter = RateLimiter(config["api"]["failed_auth_per_minute"])
     max_body = config["api"]["max_body_bytes"]
 
     @asynccontextmanager
@@ -68,7 +69,8 @@ def create_app(config: dict[str, Any] | None = None, root: Path = ROOT, auth: An
             approvals = api.ApiApprovals(config["policy"]["approval_ttl_seconds"])
             graph = build_graph(Deps(gateway, llm, config, approvals),
                                 TextFileCheckpointSaver(root / config["loop"]["checkpoint_dir"]))
-            app.state.sentinel = api.AppState(config, gateway, llm, graph, approvals, auth, limiter, shared_embedder)
+            app.state.sentinel = api.AppState(config, gateway, llm, graph, approvals, auth, limiter, shared_embedder,
+                                              failure_limiter)
             app.state.root = root
             log_event("api_started", source=source)
             try:
@@ -89,9 +91,10 @@ def create_app(config: dict[str, Any] | None = None, root: Path = ROOT, auth: An
         started = time.perf_counter()
         with log_context(request_id):
             length = request.headers.get("content-length")
-            if request.method in ("POST", "PUT", "PATCH") and length is None and "transfer-encoding" not in request.headers:
-                length = "0"
-            if (length and length.isdigit() and int(length) > max_body):
+            if "transfer-encoding" in request.headers:        # a chunked body has no size to check up front
+                response = JSONResponse({"error": "send a Content-Length: chunked bodies are not accepted",
+                                         "request_id": request_id}, status_code=411)
+            elif length and length.isdigit() and int(length) > max_body:
                 response = JSONResponse({"error": "request too large", "request_id": request_id}, status_code=413)
             else:
                 try:
@@ -101,6 +104,8 @@ def create_app(config: dict[str, Any] | None = None, root: Path = ROOT, auth: An
                     response = JSONResponse({"error": "internal error", "request_id": request_id}, status_code=500)
             response.headers["X-Request-ID"] = request_id
             response.headers["X-Content-Type-Options"] = "nosniff"
+            response.headers["X-Frame-Options"] = "DENY"
+            response.headers["Referrer-Policy"] = "no-referrer"
             response.headers.setdefault("Cache-Control", "no-store")
             log_event("request", method=request.method, url_path=request.url.path, status=response.status_code,
                       ms=round((time.perf_counter() - started) * 1000, 1))
