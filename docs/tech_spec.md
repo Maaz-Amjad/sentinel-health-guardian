@@ -13,6 +13,9 @@ Decided at the first gate (2026-12-01):
 - Q4: `system_telemetry.db` is not committed to the public repository.
 - The `investigate` step and the 8-call incident budget are part of the design.
 
+Decided later (2026-12-02): the project also ships a Docker Compose setup and an image the author can push to a
+registry (section 13). This replaces the 2026-12-01 decision to ship none.
+
 ## 1. Data pack (verified 2026-12-01)
 
 - Tables: `servers` and `logs` only. **No `incidents` table**, although the brief lists one.
@@ -58,7 +61,7 @@ src/  data.py db.py llm.py embed.py kb.py nl2sql.py sqlguard.py grounding.py
       evaluate.py observability.py
 src/gateway.py  src/tracing.py
 mcp_server/server.py   app/{main,api,admin,security}.py   web/ (Next.js)   kb/*.md   eval/   docs/
-scripts/check.py       notebooks/   tests/   config.yaml
+scripts/{check,export_replays,build_space}.py   tests/   config.yaml
 ```
 
 Two sides, separated by the MCP protocol:
@@ -112,7 +115,7 @@ verify fail and attempt <= max_retries ─► retry=True ─► diagnose
 blocked | rejected | retries used | no quota | no runbook ─► escalate (terminal) ─► postmortem
 ```
 
-Checkpoints: a text-file saver (from the course Lecture 4 solution) under `artifacts/checkpoints/`,
+Checkpoints: a text-file saver under `artifacts/checkpoints/`,
 one file per incident, written by temporary file and rename. The file name carries a hash of the exact
 incident id, so two ids never share a file. A damaged checkpoint file is an error: the incident
 stops rather than starting over and forgetting what already ran. Saves are serialised by a lock
@@ -395,7 +398,10 @@ Local: JSON lines with timestamp, level, request ID, incident ID, event. No secr
 
 ## 13. Production and deployment
 
-- No container image: the project ships no Dockerfile or compose file (decided 2026-12-01).
+- Container image: a Dockerfile and a Compose file run the API with the dashboard in one container, as a
+  non-root user, with the embedding model included and no secrets baked in (keys come from the environment
+  at run time; `.dockerignore` excludes `.env` and the telemetry database). Decided 2026-12-02, reversing the
+  2026-12-01 decision to ship none. Status: planned, not built yet. The author tags and pushes the image.
 - Run from the virtual environment with one `uvicorn` command. FastAPI also serves the built
   dashboard (`web/out`), so no second service is needed. The embedding model is downloaded once
   by a documented setup step.
@@ -416,7 +422,8 @@ Local: JSON lines with timestamp, level, request ID, incident ID, event. No secr
 - **Life Guardian** (author's earlier hackathon project): reused as ideas: a step-by-step demo
   script and one thread ID shared across steps. Its FastAPI file is not ported: it is a proxy to
   watsonx without inbound authentication.
-- **Course material**: the Lecture 4 retry, circuit-breaker and checkpoint patterns are adapted.
+- **Retry, backoff and checkpoint patterns** (exponential backoff with jitter, a file-based checkpoint) are standard
+  practice and are written from scratch here.
 
 ## 15. Dependencies
 

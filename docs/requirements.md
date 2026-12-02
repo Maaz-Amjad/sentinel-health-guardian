@@ -47,4 +47,5 @@ Design details are in [tech_spec.md](tech_spec.md).
 
 ## Out of scope
 Real command execution, real infrastructure access, medical or patient-health use cases,
-voice output, container images (no Dockerfile or compose; decided 2026-12-01).
+voice output. (Container images were out of scope on 2026-12-01; the author reversed that on
+2026-12-02, so a Docker Compose setup is now planned. See tech_spec section 13.)
