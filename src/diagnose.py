@@ -88,7 +88,8 @@ def build_query(telemetry: dict[str, Any], server_id: str, limits: dict[str, flo
 
 def evidence_text(telemetry: dict[str, Any], server_id: str, limits: dict[str, float]) -> str:
     row = server_row(telemetry, server_id)
-    lines = [f"hostname: {row.get('hostname', 'unknown')}"]
+    lines = [f"server_id: {server_id}"] if row else []     # in the telemetry, so an answer may name it
+    lines.append(f"hostname: {row.get('hostname', 'unknown')}")
     for column in ("cpu_usage_percent", "memory_usage_percent", "disk_usage_percent"):
         if row.get(column) is not None:
             lines.append(f"{column}: {row[column]}")

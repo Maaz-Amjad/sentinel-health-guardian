@@ -1,0 +1,9 @@
+metric,n,value,ci_low,ci_high
+loop_success,8,0.75,0.375,1.0
+diagnosis_accuracy_with_retrieval,8,1.0,1.0,1.0
+grounding_rate,25,0.88,0.72,1.0
+mean_retries,8,0.25,,
+latency_median_seconds,8,21.325,,
+latency_p95_seconds,8,39.25,,
+api_calls,8,29,,
+cache_hits,8,4,,

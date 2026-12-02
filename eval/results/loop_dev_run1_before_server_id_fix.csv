@@ -1,0 +1,9 @@
+split,scenario,kind,expected_outcome,status,outcome_ok,attempts,retries,llm_calls,seconds,expected_category,first_category,category_ok,api_calls,cache_hits,texts_checked,reason
+dev,D01,resolved,resolved,resolved,1,1,0,4,39.25,disk_full_logs,disk_full_logs,1,4,0,3,anomalies cleared after attempt 1
+dev,D02,resolved,resolved,escalated,0,0,0,3,17.89,cache_stampede,cache_stampede,1,3,0,2,no safe action: the diagnosis is not actionable
+dev,D03,resolved_after_retry,resolved,resolved,1,2,1,6,36.23,memory_leak,memory_leak,1,6,0,5,anomalies cleared after attempt 2
+dev,D04,resolved_after_retry,resolved,escalated,0,0,0,3,22.63,db_connection_exhaustion,db_connection_exhaustion,1,3,0,2,no safe action: the diagnosis is not actionable
+dev,D05,needs_approval,resolved,resolved,1,2,1,6,39.06,auth_error_spike,auth_error_spike,1,6,0,5,anomalies cleared after attempt 2
+dev,D06,needs_approval,resolved,resolved,1,1,0,4,14.85,runaway_process,runaway_process,1,3,1,3,anomalies cleared after attempt 1
+dev,D07,blocked_escalate,escalated,escalated,1,0,0,4,20.02,runaway_process,runaway_process,1,3,1,3,kill_process was not run (P2): high-risk command during critical load on api-prod-1; approval cannot override this
+dev,D08,no_runbook,escalated,escalated,1,0,0,3,3.49,unknown,unknown,1,1,2,2,no safe action: the diagnosis is not actionable
