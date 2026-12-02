@@ -53,7 +53,7 @@ export default function Page() {
   return (
     <main className="mx-auto max-w-6xl space-y-5 px-4 py-6">
       <header>
-        <h1 className="text-2xl font-semibold">Sentinel</h1>
+        <h1 className="text-2xl font-semibold">Sentinel Health Guardian</h1>
         <p className="text-sm text-slate-600 dark:text-slate-400">
           Watches the servers, diagnoses from runbooks, proposes fixes under strict rules, and asks a human before
           anything risky. Everything here is simulated.

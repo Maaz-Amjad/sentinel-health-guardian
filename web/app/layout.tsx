@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Sentinel: system health guardian",
+  title: "Sentinel Health Guardian",
   description: "Monitor, diagnose, remediate and verify: with a human approving risky fixes.",
 };
 
