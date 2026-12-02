@@ -26,7 +26,7 @@ from src.chat import chat, handle
 from src.gateway import Gateway
 from src.graph import run_incident
 from src.llm import LLMClient
-from src.observability import log_event
+from src.observability import log_context, log_event
 
 INCIDENT_ID = re.compile(r"INC-\d{14}-[0-9a-f]{4}")
 MAX_ROWS_SHOWN = 10
@@ -150,21 +150,22 @@ def public(values: dict[str, Any], running: bool, failure: str | None) -> dict[s
 
 async def _run(state: AppState, incident_id: str) -> None:
     """Run or resume an incident in the background."""
-    try:
-        final = await run_incident(state.graph, incident_id, state.config, state.approvals)
-        if final.get("status") == "awaiting_approval":
-            state.awaiting.add(incident_id)
-        else:
-            state.awaiting.discard(incident_id)
-        log_event("incident_finished", incident=incident_id, status=final.get("status"))
-    except asyncio.CancelledError:
-        log_event("incident_cancelled", "warning", incident=incident_id)
-        raise
-    except Exception as exc:  # noqa: BLE001 - the incident can be resumed from its checkpoint
-        state.failures[incident_id] = type(exc).__name__
-        log_event("incident_failed", "error", incident=incident_id, error=type(exc).__name__)
-    finally:
-        state.tasks.pop(incident_id, None)
+    with log_context(incident_id=incident_id):           # every log line of the loop carries the id
+        try:
+            final = await run_incident(state.graph, incident_id, state.config, state.approvals)
+            if final.get("status") == "awaiting_approval":
+                state.awaiting.add(incident_id)
+            else:
+                state.awaiting.discard(incident_id)
+            log_event("incident_finished", status=final.get("status"))
+        except asyncio.CancelledError:
+            log_event("incident_cancelled", "warning")
+            raise
+        except Exception as exc:  # noqa: BLE001 - the incident can be resumed from its checkpoint
+            state.failures[incident_id] = type(exc).__name__
+            log_event("incident_failed", "error", error=type(exc).__name__)
+        finally:
+            state.tasks.pop(incident_id, None)
 
 
 def _launch(state: AppState, incident_id: str) -> None:

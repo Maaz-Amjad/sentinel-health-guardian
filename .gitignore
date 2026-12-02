@@ -16,3 +16,6 @@ web/out/
 
 # Editor settings (local)
 .vscode/
+
+# Dashboard build artifacts
+*.tsbuildinfo

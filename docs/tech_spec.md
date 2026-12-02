@@ -56,7 +56,8 @@ src/  data.py db.py llm.py embed.py kb.py nl2sql.py sqlguard.py grounding.py
       monitor.py diagnose.py remediate.py policy.py simulator.py
       agents.py graph.py state.py checkpoint.py chat.py postmortem.py
       evaluate.py observability.py
-mcp_server/server.py   app/api.py   web/ (Next.js)   kb/*.md   eval/   docs/
+src/gateway.py  src/tracing.py
+mcp_server/server.py   app/{main,api,admin,security}.py   web/ (Next.js)   kb/*.md   eval/   docs/
 scripts/check.py       notebooks/   tests/   config.yaml
 ```
 
@@ -303,21 +304,36 @@ and rename, and is rebuilt (never an error) if damaged or of the wrong width.
 | Endpoint | Purpose |
 |---|---|
 | `GET /health`, `GET /ready` | liveness; readiness checks database, KB index, MCP session |
-| `POST /incidents`, `GET /incidents/{id}` | start and inspect a loop |
+| `POST /incidents`, `GET /incidents/{id}` | start (202, runs in the background) and inspect a loop; one incident at a time |
+| `POST /incidents/{id}/resume` | continue an incident that stopped (never approves anything) |
 | `POST /incidents/{id}/approval` | approve or reject (approver key) |
-| `GET /incidents/{id}/postmortem` | generated report |
+| `GET /incidents/{id}/postmortem` | generated report (Phase 9) |
 | `POST /query` | NL2SQL |
-| `POST /chat`, `POST /chat/stream` | chat; the stream is NDJSON events (route, tool result, answer) |
+| `POST /chat`, `POST /chat/stream` | chat; the stream is NDJSON events: start, route, tool_result, answer, done |
+| `GET /admin/scenarios`, `POST /admin/scenarios/{id}` | demo only: set up a simulated outage (approver key; off unless `api.enable_admin`; dev scenarios only) |
 
-API key in `X-API-Key`, per-key rate limit, CORS allowlist, request size limit.
+Auth: client key in `X-API-Key` (every route except `/health`, `/ready` and the dashboard); approver key
+in `X-Approver-Key` (a separate key, required for approvals and admin). The API refuses to start
+without client keys of at least 16 characters; without an approver key approvals are off. Per-key rate
+limit, CORS allowlist, request size limit, no OpenAPI or docs pages. Every response carries
+`X-Request-ID` (a valid incoming one is kept); log lines carry the request id and, inside a loop,
+the incident id. Shutdown cancels running incidents; they resume from their checkpoints.
+
+Start-up takes about a minute: the API and the MCP server process each load the embedding model.
+The data the server reads is `data.source` in the config, or `SENTINEL_DATA_SOURCE`.
+
+The demo harness (`app/admin.py`) is server side and is not reachable from agent code; the app
+factory (`app/main.py`) is the only place that wires the two sides together.
 
 Chat: one router call returns `{tool | none, arguments}`; Python validates the arguments and calls
 the tool; at most one more call writes the answer. Approval tokens and request ids are stripped
 from arguments the model chose.
 
-Dashboard: Next.js static export with two modes. Live mode calls the API with a key the user
-types. Replay mode plays recorded runs shipped as JSON, with no backend. npm packages are listed
-for approval before installation.
+Dashboard (`web/`): a Next.js static export (`npm run build` writes `web/out`, which the API serves from
+the same origin) with three tabs: live incidents (start, watch, approve or reject), chat, and recorded
+replays that need no server or keys. Keys are typed in and kept in the browser tab's session storage
+only. npm packages (exact versions, installed without install scripts): next, react, react-dom,
+typescript 5.9, tailwindcss with @tailwindcss/postcss and postcss, and the type packages.
 
 ## 11. Evaluation
 
@@ -358,10 +374,16 @@ is easier than in a real system; small splits give wide intervals.
 
 ## 12. Observability
 
-LangSmith tracing, off unless `observability.langsmith` is true and the key is set. Traced: graph
-nodes, model calls, MCP tools, NL2SQL steps (question, prompt, SQL, guard verdict, rows). Trace
-context is passed to the MCP process so one request is one tree. Enabling it sends prompts and
-returned rows to LangSmith.
+LangSmith tracing, off unless `observability.langsmith` is true and `LANGSMITH_API_KEY` is set
+(the project name comes from `LANGSMITH_PROJECT`, default `sentinel-health-guardian`). Traced:
+graph nodes (LangGraph does this itself), model calls (`llm.generate`), MCP tools (`mcp.<tool>`) and
+the NL2SQL steps: `nl2sql` containing `nl2sql.schema`, `nl2sql.scope_check`, the model call with the
+schema in its prompt and the SQL in its answer, `sql_guard` and `sql_execute`. Inputs and outputs are
+redacted (keys, approval tokens) and cut before sending. Enabling it sends prompts, SQL and
+tool results to LangSmith.
+
+Limit: the MCP server is a separate process, so its traces (`mcp.query_database` and everything
+below it) are separate roots in the same project, not nested under the API request's trace.
 
 Local: JSON lines with timestamp, level, request ID, incident ID, event. No secrets.
 
