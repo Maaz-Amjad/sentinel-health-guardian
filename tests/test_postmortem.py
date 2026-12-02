@@ -78,8 +78,17 @@ def test_log_derived_text_cannot_break_the_layout() -> None:
 def test_sql_is_printed_whole_and_cannot_close_its_code_block() -> None:
     long_sql = "SELECT " + ", ".join(f"col_{i}" for i in range(80)) + " FROM logs -- ``` ## injected"
     text = render({**RESOLVED, "queries": [{"step": "monitor", "sql": long_sql, "params": [1700000000]}]})
-    assert long_sql.replace("```", "'''") in text and "with parameters [1700000000]" in text
+    assert long_sql.replace("```", "'''") in text and "parameters [1700000000]" in text
     assert text.count("```") % 2 == 0
+
+
+def test_repeated_statements_are_grouped_but_none_is_lost() -> None:
+    same = "SELECT * FROM servers WHERE server_id = ?"
+    queries = [{"step": "monitor", "sql": same, "params": ["SRV-001"]}, {"step": "monitor", "sql": same, "params": ["SRV-002"]},
+               {"step": "verify", "sql": same, "params": ["SRV-001"]}, {"step": "verify", "sql": "SELECT 9 FROM logs"}]
+    text = render({**RESOLVED, "queries": queries})
+    assert text.count(same) == 1 and "SELECT 9 FROM logs" in text
+    assert "4 statements, 2 distinct" in text and "monitor x2, verify" in text
 
 
 async def test_real_incidents_produce_a_report(rig) -> None:  # noqa: F811

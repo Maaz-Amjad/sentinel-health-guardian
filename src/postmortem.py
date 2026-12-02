@@ -7,6 +7,7 @@ recorded". Nothing is filled in, so the report cannot say more than the evidence
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any
 
 MAX_CELL = 160          # log-derived text is cut to one short line
@@ -74,10 +75,16 @@ def sql_section(state: dict[str, Any]) -> list[str]:
         out += [f"Investigation query: {NOT_RECORDED}.", ""]
     queries = state.get("queries") or []
     if queries:
-        out += ["Every statement the loop ran, by step (in full):", ""]
-        for number, q in enumerate(queries, 1):
-            params = f" with parameters {q['params']}" if q.get("params") else ""
-            out += [f"{number}. Step `{cell(q.get('step'))}`{params}:", "", "```sql", fenced(q.get("sql")), "```", ""]
+        groups: dict[str, list[dict[str, Any]]] = {}
+        for q in queries:
+            groups.setdefault(fenced(q.get("sql")), []).append(q)
+        out += [f"The loop ran {len(queries)} statements, {len(groups)} distinct. Each distinct statement is "
+                "printed once, in full, with the steps that used it:", ""]
+        for number, (sql, used) in enumerate(groups.items(), 1):
+            steps = Counter(str(u.get("step")) for u in used)
+            where = ", ".join(f"{cell(s)} x{n}" if n > 1 else cell(s) for s, n in steps.items())
+            params = f"; parameters {used[0]['params']}" if len(used) == 1 and used[0].get("params") else ""
+            out += [f"{number}. Used by: {where}{params}", "", "```sql", sql, "```", ""]
     else:
         out += [f"Telemetry queries: {NOT_RECORDED}.", ""]
     return out
